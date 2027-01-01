@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { db, initDatabase, linkRepo } from './db';
-import app from './index';
+import { app, createTestSession, userRepo, initDatabase, linkRepo } from './testApp';
 
 describe('SnipLink Centralized Backend & Database Tests', () => {
   beforeEach(() => {
@@ -15,13 +14,13 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
     expect(data.service).toContain('SnipLink');
   });
 
-  it('should fetch all links via GET /api/links', async () => {
+  it('should refuse an unidentified GET /api/links without a count', async () => {
     const res = await app.fetch(new Request('http://localhost/api/links'));
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(401);
     const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.data)).toBe(true);
-    expect(body.data.length).toBeGreaterThanOrEqual(1);
+    expect(body.success).toBe(false);
+    expect(body.data).toBeUndefined();
+    expect(body.count).toBeUndefined();
   });
 
   it('should create a new shortlink via POST /api/links', async () => {
@@ -34,7 +33,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
 
     const res = await app.fetch(new Request('http://localhost/api/links', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-guest-token': crypto.randomUUID() },
       body: JSON.stringify(payload)
     }));
 
@@ -60,7 +59,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
 
     const res = await app.fetch(new Request('http://localhost/api/links', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-guest-token': crypto.randomUUID() },
       body: JSON.stringify(payload)
     }));
 
@@ -108,11 +107,14 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
   });
 
   it('should toggle pin status via PATCH /api/links/:id/pin', async () => {
-    const link = linkRepo.getBySlug('promo-kopi', 'okus.me')!;
+    const guestToken = crypto.randomUUID();
+    const link = linkRepo.create({
+      guestToken, originalUrl: 'https://example.invalid/pin', shortSlug: 'pin-' + Date.now(), category: 'Promo'
+    }, 'okus.me');
     const initialPin = link.isPinned;
 
     const res = await app.fetch(new Request(`http://localhost/api/links/${link.id}/pin`, {
-      method: 'PATCH'
+      method: 'PATCH', headers: { 'x-guest-token': guestToken }
     }));
 
     expect(res.status).toBe(200);
@@ -123,37 +125,42 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
   it('should delete a link via DELETE /api/links/:id', async () => {
     // Buat link sementara
     const tempSlug = `del-${Date.now()}`;
+    const guestToken = crypto.randomUUID();
     const created = linkRepo.create({
+      guestToken,
       originalUrl: 'https://example.com/delete-me',
       shortSlug: tempSlug,
       category: 'Promo'
     }, 'okus.me');
 
     const res = await app.fetch(new Request(`http://localhost/api/links/${created.id}`, {
-      method: 'DELETE'
+      method: 'DELETE', headers: { 'x-guest-token': guestToken }
     }));
 
     expect(res.status).toBe(200);
-    expect(linkRepo.getById(created.id, 'okus.me')).toBeNull();
+    expect(linkRepo.getById(created.id, 'okus.me', { guestToken })).toBeNull();
   });
 
   it('should fetch real analytics events via GET /api/events', async () => {
-    const res = await app.fetch(new Request('http://localhost/api/events'));
+    const { headers } = await createTestSession('admin');
+    const res = await app.fetch(new Request('http://localhost/api/events', { headers }));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(Array.isArray(body.data)).toBe(true);
   });
 
-  it('should reset all analytics to 0 via POST /api/analytics/reset', async () => {
+  it('should reset all analytics to 0 for a verified admin via POST /api/analytics/reset', async () => {
+    const { headers } = await createTestSession('admin');
     const res = await app.fetch(new Request('http://localhost/api/analytics/reset', {
-      method: 'POST'
+      method: 'POST', headers
     }));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.success).toBe(true);
 
-    const summaryRes = await app.fetch(new Request('http://localhost/api/analytics'));
+    const summaryRes = await app.fetch(new Request('http://localhost/api/analytics', { headers }));
+    expect(summaryRes.status).toBe(200);
     const summaryBody = await summaryRes.json();
     expect(summaryBody.data.totalClicks).toBe(0);
     expect(summaryBody.data.totalScans).toBe(0);
@@ -230,15 +237,15 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
     });
 
     it('should allow admin first-login with empty password and require setting new password', async () => {
-      // Pastikan admin@okus.me disetel tanpa kata sandi awal
-      db.run('UPDATE users SET password_hash = NULL WHERE email = "admin@okus.me"');
+      const adminEmail = crypto.randomUUID() + '@qa.invalid';
+      userRepo.create({ email: adminEmail, name: 'Admin Uji', role: 'admin' });
 
       // Login dengan kata sandi kosong
       const loginRes = await app.fetch(new Request('http://localhost/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: 'admin@okus.me',
+          email: adminEmail,
           password: ''
         })
       }));
@@ -249,6 +256,10 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
       expect(loginBody.user.role).toBe('admin');
       expect(loginBody.user.mustSetPassword).toBe(true);
       const adminToken = loginBody.token;
+      const unverified = await app.fetch(new Request('http://localhost/api/links', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      }));
+      expect(unverified.status).toBe(401);
 
       // Coba set password baru kurang dari 6 karakter -> ditolak
       const shortRes = await app.fetch(new Request('http://localhost/api/auth/set-password', {
@@ -281,7 +292,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: 'admin@okus.me',
+          email: adminEmail,
           password: ''
         })
       }));
@@ -292,7 +303,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: 'admin@okus.me',
+          email: adminEmail,
           password: newAdminPassword
         })
       }));
@@ -373,7 +384,8 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
       }));
       const userLinks = await userLinksRes.json();
       expect(userLinks.data.length).toBeGreaterThanOrEqual(1);
-      const claimed = userLinks.data.find((l: any) => l.guestToken === guestToken);
+      const claimed = userLinks.data.find((l: any) => l.originalUrl === 'https://example.com/guest-link');
+      expect(JSON.stringify(userLinks).includes(guestToken)).toBe(false);
       expect(claimed).toBeDefined();
       expect(claimed.expiresAt).toBeUndefined();
       expect(claimed.isClaimed).toBe(true);
