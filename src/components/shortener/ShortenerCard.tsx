@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ChevronDown, Tag, KeyRound, Scissors, ClipboardPaste, AlertTriangle, UserPlus } from 'lucide-react';
 import type { LinkCategory, UtmConfig, LinkItem } from '../../types';
 import { useLinkStore } from '../../stores/useLinkStore';
-import { useAuthStore } from '../../stores/useAuthStore';
+import { useAuthStore, sessionGuard } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import { resolveSlug } from '../../utils/slugGenerator';
 import { isValidUrl, appendUtmParameters } from '../../utils/urlValidator';
@@ -35,9 +35,11 @@ export function ShortenerCard({ onCreated }: ShortenerCardProps) {
   const isGuestAtLimit = isGuest && links.length >= 1;
 
   const handlePaste = async () => {
+    const current = sessionGuard();
     try {
       if (navigator.clipboard && navigator.clipboard.readText) {
         const text = await navigator.clipboard.readText();
+        if (!current()) return;
         if (text) {
           setUrl(text.trim());
           showToast('Tautan berhasil ditempel dari clipboard!');
@@ -47,12 +49,14 @@ export function ShortenerCard({ onCreated }: ShortenerCardProps) {
     } catch {
       // Fallback sample
     }
+    if (!current()) return;
     setUrl('https://tokopedia.com/promo-spesial-kemilau');
     showToast('Tautan sampel berhasil ditempel.');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const current = sessionGuard();
     if (isGuestAtLimit) {
       showToast('Batas 1 tautan mode tamu tercapai. Masuk untuk tautan tanpa batas.', false);
       openAuthModal('register');
@@ -76,13 +80,14 @@ export function ShortenerCard({ onCreated }: ShortenerCardProps) {
         pinCode: !isGuest && pinCode.trim() ? pinCode.trim() : undefined
       });
 
+      if (!current()) return;
       onCreated(created);
       setUrl('');
       setCustomSlug('');
       setPinCode('');
       setUtmConfig(undefined);
     } catch (err: any) {
-      if (err.message && err.message.includes('Mode Tamu')) {
+      if (current() && err.message && err.message.includes('Mode Tamu')) {
         openAuthModal('register');
       }
     }

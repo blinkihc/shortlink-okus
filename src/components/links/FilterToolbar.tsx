@@ -1,9 +1,12 @@
-import React, { useRef, useEffect } from 'react';
+import { sessionGuard } from '../../stores/useAuthStore';
+import React, { useRef, useEffect, useState } from 'react';
 import { Search, Download, Upload } from 'lucide-react';
 import { useLinkStore } from '../../stores/useLinkStore';
 import { useAdminStore } from '../../stores/useAdminStore';
-import { exportLinksToJson, exportLinksToCsv, parseAndValidateJsonBackup, downloadFile } from '../../utils/backupHelper';
+import { exportLinksToJson, exportLinksToCsv, parseAndValidateJsonBackup, summarizeBackup, downloadFile } from '../../utils/backupHelper';
 import type { LinkCategory } from '../../types';
+
+const MATCHING = 'Mencocokkan cadangan…';
 
 export function FilterToolbar() {
   const { 
@@ -11,7 +14,7 @@ export function FilterToolbar() {
     setSearchQuery, 
     selectedCategory, 
     setSelectedCategory, 
-    links, 
+    initializeStore,
     showToast
   } = useLinkStore();
 
@@ -21,6 +24,7 @@ export function FilterToolbar() {
     fetchPublicCategories();
   }, [fetchPublicCategories]);
 
+  const [importMessage, setImportMessage] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const categories: { label: string; value: LinkCategory | 'all' }[] = [
@@ -35,35 +39,43 @@ export function FilterToolbar() {
         ])
   ];
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
+    const current = sessionGuard();
+    const links = await initializeStore();
+    if (!current() || !links) return;
     const json = exportLinksToJson(links);
     downloadFile(json, `sniplink-backup-${Date.now()}.json`, 'application/json');
     showToast('Cadangan berkas JSON berhasil diunduh!');
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
+    const current = sessionGuard();
+    const links = await initializeStore();
+    if (!current() || !links) return;
     const csv = exportLinksToCsv(links);
     downloadFile(csv, `sniplink-report-${Date.now()}.csv`, 'text/csv');
     showToast('Laporan berkas CSV berhasil diunduh!');
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const content = event.target?.result as string;
-      const result = parseAndValidateJsonBackup(content);
-      if (result.success && result.data) {
-        useLinkStore.setState({ links: result.data });
-        showToast(`${result.data.length} tautan berhasil dipulihkan dari cadangan!`);
-      } else {
-        showToast(result.error || 'Gagal mengimpor berkas cadangan.', false);
-      }
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    const current = sessionGuard();
+    setImportMessage(MATCHING);
+    try {
+      const result = parseAndValidateJsonBackup(await file.text());
+      if (!current()) return;
+      if (result.success === false) return setImportMessage(result.error);
+
+      // Pertahankan seluruh koleksi resmi, termasuk tautan baru di luar cadangan.
+      const links = await initializeStore();
+      if (!current()) return;
+      if (!links) return setImportMessage('Cadangan belum bisa dicocokkan. Coba lagi.');
+      setImportMessage(summarizeBackup(result, links));
+    } catch {
+      if (current()) setImportMessage('Berkas cadangan tidak bisa dibaca.');
+    }
   };
 
   return (
@@ -118,9 +130,10 @@ export function FilterToolbar() {
           </button>
           <button 
             type="button" 
+            disabled={importMessage === MATCHING}
             onClick={() => fileInputRef.current?.click()}
             className="p-1.5 bg-snip-surface dark:bg-slate-800 border border-snip-ink dark:border-slate-500 rounded shadow-[1px_1px_0px_#131B2E] dark:shadow-none text-snip-ink dark:text-slate-200 hover:bg-snip-muted dark:hover:bg-slate-700 cursor-pointer"
-            title="Pulihkan dari Berkas JSON"
+            title="Cocokkan Cadangan JSON"
           >
             <Upload className="w-3.5 h-3.5" />
           </button>
@@ -133,6 +146,11 @@ export function FilterToolbar() {
           />
         </div>
       </div>
+      {importMessage && (
+        <p role="status" className="text-xs text-slate-600 dark:text-slate-300">
+          {importMessage}
+        </p>
+      )}
     </div>
   );
 }

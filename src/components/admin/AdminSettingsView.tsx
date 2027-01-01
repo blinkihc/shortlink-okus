@@ -1,3 +1,4 @@
+import { sessionGuard } from '../../stores/useAuthStore';
 import React, { useState, useEffect } from 'react';
 import { 
   ArrowLeft, 
@@ -40,7 +41,11 @@ export function AdminSettingsView({ onBack }: AdminSettingsViewProps) {
     deleteFrame
   } = useAdminStore();
 
-  const { showToast } = useLinkStore();
+  const notify = useLinkStore(s => s.showToast);
+  const current = sessionGuard();
+  const showToast = (message: string, success: boolean) => {
+    if (current()) notify(message, success);
+  };
 
   // Local state untuk form pengaturan tamu
   const [expiryDaysInput, setExpiryDaysInput] = useState<number>(guestLinkExpiryDays);
@@ -176,7 +181,7 @@ export function AdminSettingsView({ onBack }: AdminSettingsViewProps) {
           type="button"
           onClick={onBack}
           className="btn-neo-surface btn-neo-sm flex items-center gap-1.5 cursor-pointer"
-          title="Kembali ke Beranda"
+          title="Kembali ke Profil"
         >
           <ArrowLeft className="w-4 h-4 text-snip-ink dark:text-slate-200" />
           <span>Kembali</span>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { 
   User, 
+  Settings,
   Crown, 
   Sparkles, 
   Link as LinkIcon, 
@@ -8,8 +9,6 @@ import {
   BarChart3, 
   ChevronRight, 
   Download, 
-  Sun, 
-  Moon, 
   LogOut, 
   LogIn, 
   HelpCircle, 
@@ -31,7 +30,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
 }) => {
   const { user, openAuthModal, openLogoutConfirm } = useAuthStore();
   const { links, setActiveTab } = useLinkStore();
-  const { theme, toggleTheme } = useThemeStore();
+  const { theme, setTheme } = useThemeStore();
 
   const totalClicks = links.reduce((sum, l) => sum + l.clicks, 0);
   const totalScans = links.reduce((sum, l) => sum + l.scans, 0);
@@ -150,7 +149,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
         </div>
       </div>
 
-      {/* 2. SnipLink Creator Pass Card (NeedMCP Wireframe: miles-card-section) */}
+      {/* 2. Osela Creator Pass Card (NeedMCP Wireframe: miles-card-section) */}
       <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-[#131B2E] to-blue-950 text-white border-2 border-snip-ink dark:border-slate-600 rounded-xl p-4 shadow-neo dark:shadow-[3px_3px_0px_#000000]">
         {/* Card Header */}
         <div className="flex items-center justify-between">
@@ -159,7 +158,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
               <Sparkles className="w-3 h-3" />
             </div>
             <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
-              SnipLink Creator Pass
+              Osela Creator Pass
             </span>
           </div>
 
@@ -289,30 +288,19 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
           Pengaturan & Aplikasi
         </div>
 
-        {/* Theme Switch Row */}
-        <div className="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center border border-snip-ink/20 dark:border-slate-700">
-              {theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-            </div>
-            <div>
-              <div className="text-xs font-black text-snip-ink dark:text-white">
-                Tema Antarmuka
-              </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                Mode saat ini: {theme === 'dark' ? 'Gelap (Dark Mode)' : 'Terang (Light Mode)'}
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => toggleTheme()}
-            className="border-2 border-snip-ink dark:border-slate-600 bg-snip-muted dark:bg-slate-800 px-2.5 py-1 rounded text-[11px] font-extrabold text-snip-ink dark:text-slate-200 shadow-neo-low cursor-pointer active:scale-95 transition-transform"
-          >
-            {theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}
+        {isAdmin && (
+          <button type="button" className="admin-link" onClick={() => setActiveTab('admin-settings')}>
+            <Settings size={20} aria-hidden="true" /> Pengaturan admin
+            <ChevronRight size={18} className="ml-auto" aria-hidden="true" />
           </button>
-        </div>
+        )}
+        <section className="theme-picker" aria-label="Tampilan">
+          <h3>Tampilan</h3>
+          <div role="group" aria-label="Tema">
+            <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Terang</button>
+            <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Gelap</button>
+          </div>
+        </section>
 
         {/* Install PWA Option */}
         <button
@@ -329,7 +317,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 Pasang Aplikasi PWA
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                Tambahkan SnipLink ke layar utama ponsel pintar Anda
+                Tambahkan Osela ke layar utama ponsel pintar Anda
               </div>
             </div>
           </div>
@@ -408,7 +396,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
 
       {/* Footer Branding Info */}
       <div className="text-center text-[10px] font-bold text-slate-500 dark:text-slate-400 py-1">
-        SnipLink v2.0 • Domain Resmi: <span className="text-snip-ink dark:text-slate-300 font-black">okus.me</span>
+        Osela · <span className="text-snip-ink dark:text-slate-300 font-black">okus.me</span>
       </div>
     </div>
   );

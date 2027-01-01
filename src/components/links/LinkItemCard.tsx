@@ -1,3 +1,4 @@
+import { sessionGuard } from '../../stores/useAuthStore';
 import { Pin, Copy, QrCode, Trash2, Share2, Shield } from 'lucide-react';
 import type { LinkItem } from '../../types';
 import { shareLink } from '../../utils/shareHelper';
@@ -17,10 +18,12 @@ export function LinkItemCard({ link, onOpenQR }: LinkItemCardProps) {
   };
 
   const handleShare = async () => {
+    const current = sessionGuard();
     const res = await shareLink({
-      title: `SnipLink: ${link.shortSlug}`,
+      title: `Osela: ${link.shortSlug}`,
       url: link.shortUrl
-    });
+    }, current);
+    if (!current()) return;
     if (res === 'shared') {
       showToast('Tautan berhasil dibagikan!');
     } else if (res === 'copied') {
@@ -69,10 +72,10 @@ export function LinkItemCard({ link, onOpenQR }: LinkItemCardProps) {
 
       <div className="flex items-center justify-between text-xs">
         <div className="text-slate-500 dark:text-slate-400 truncate max-w-[200px]" title={link.originalUrl}>
-          {link.originalUrl}
+          {link.originalUrl || 'Tujuan terkunci'}
         </div>
         <div className="bg-snip-bg dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded px-2 py-0.5 text-[10px] font-extrabold text-snip-ink dark:text-slate-200 shrink-0 flex items-center gap-1 shadow-neo-low dark:shadow-[1px_1px_0px_#000000]">
-          {link.pinCode && <Shield className="w-2.5 h-2.5 text-snip-accent dark:text-amber-400" />}
+          {link.isProtected && <Shield className="w-2.5 h-2.5 text-snip-accent dark:text-amber-400" />}
           <span>{link.clicks} Klik • {link.scans} Scan</span>
         </div>
       </div>

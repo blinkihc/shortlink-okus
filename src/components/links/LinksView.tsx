@@ -7,7 +7,7 @@ interface LinksViewProps {
 }
 
 export function LinksView({ onOpenQR }: LinksViewProps) {
-  const { links, searchQuery, selectedCategory } = useLinkStore();
+  const { links, searchQuery, selectedCategory, loadFailed, initializeStore } = useLinkStore();
 
   const filteredLinks = links.filter(link => {
     const matchesCategory = selectedCategory === 'all' || link.category === selectedCategory;
@@ -29,7 +29,12 @@ export function LinksView({ onOpenQR }: LinksViewProps) {
       <FilterToolbar />
 
       <div className="flex flex-col gap-2.5">
-        {filteredLinks.length === 0 ? (
+        {loadFailed ? (
+          <div className="card-neo text-center" role="alert">
+            <p>Koleksi gagal dimuat.</p>
+            <button type="button" className="btn-neo-surface" onClick={() => initializeStore()}>Coba lagi</button>
+          </div>
+        ) : filteredLinks.length === 0 ? (
           <div className="card-neo text-center py-8 text-slate-500 dark:text-slate-400">
             <div className="text-sm font-extrabold text-snip-ink dark:text-white mb-1">Tautan Tidak Ditemukan</div>
             <p className="text-xs">Coba ubah kata kunci pencarian atau ganti filter kategori.</p>

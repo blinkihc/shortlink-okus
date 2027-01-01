@@ -2,7 +2,7 @@
  * Utilitas integrasi Native Web Share API dengan fallback clipboard
  */
 
-export async function shareLink(data: { title: string; text?: string; url: string }): Promise<'shared' | 'copied' | 'failed'> {
+export async function shareLink(data: { title: string; text?: string; url: string }, current = () => true): Promise<'shared' | 'copied' | 'failed'> {
   if (typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share(data);
@@ -14,6 +14,7 @@ export async function shareLink(data: { title: string; text?: string; url: strin
     }
   }
 
+  if (!current()) return 'failed';
   // Fallback to clipboard
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {

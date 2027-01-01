@@ -118,7 +118,7 @@ export const InstallPromptModal: React.FC<InstallPromptModalProps> = ({ isOpen: 
           </div>
           <div className="flex flex-col">
             <div className="flex items-center gap-1.5">
-              <span className="text-base font-extrabold text-snip-ink dark:text-white">Pasang SnipLink</span>
+              <span className="text-base font-extrabold text-snip-ink dark:text-white">Pasang Osela</span>
               <span className="bg-snip-accent text-snip-ink text-[9px] font-extrabold px-1.5 py-0.5 rounded border border-snip-ink">
                 PWA
               </span>
@@ -155,7 +155,7 @@ export const InstallPromptModal: React.FC<InstallPromptModalProps> = ({ isOpen: 
           /* Konten Android / Tablet / Desktop */
           <div className="bg-slate-50 dark:bg-slate-800/80 border-2 border-snip-ink dark:border-slate-700 rounded-lg p-3 flex flex-col gap-1.5">
             <p className="text-xs text-slate-700 dark:text-slate-300 font-bold leading-relaxed">
-              Pasang SnipLink langsung ke layar utama ponselmu! Buka aplikasi tanpa peramban, hemat kuota, dan tetap bisa generate QR saat luring.
+              Pasang Osela langsung ke layar utama ponselmu! Buka aplikasi tanpa peramban, hemat kuota, dan tetap bisa generate QR saat luring.
             </p>
           </div>
         )}

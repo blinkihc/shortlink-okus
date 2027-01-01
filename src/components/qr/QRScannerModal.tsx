@@ -1,4 +1,5 @@
-import { useState, useRef } from 'react';
+import { sessionGuard } from '../../stores/useAuthStore';
+import { useEffect, useState, useRef } from 'react';
 import { X, Camera, CheckCircle2, AlertCircle } from 'lucide-react';
 import { BrowserQRCodeReader } from '@zxing/library';
 
@@ -15,9 +16,15 @@ export function QRScannerModal({ isOpen, onClose, onScanned }: QRScannerModalPro
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const codeReaderRef = useRef<BrowserQRCodeReader | null>(null);
 
+  useEffect(() => () => {
+    codeReaderRef.current?.reset();
+    codeReaderRef.current = null;
+  }, []);
+
   if (!isOpen) return null;
 
   const startCamera = async () => {
+    const current = sessionGuard();
     setErrorMsg(null);
     setScannedResult(null);
     setIsScanning(true);
@@ -28,6 +35,7 @@ export function QRScannerModal({ isOpen, onClose, onScanned }: QRScannerModalPro
       }
 
       const videoInputDevices = await codeReaderRef.current.listVideoInputDevices();
+      if (!current() || !videoRef.current) return;
       if (videoInputDevices.length === 0) {
         setErrorMsg('Tidak ada perangkat kamera yang terdeteksi.');
         setIsScanning(false);
@@ -40,7 +48,7 @@ export function QRScannerModal({ isOpen, onClose, onScanned }: QRScannerModalPro
         selectedDeviceId,
         videoRef.current!,
         (result, err) => {
-          if (result) {
+          if (current() && videoRef.current && result) {
             const text = result.getText();
             setScannedResult(text);
             stopCamera();

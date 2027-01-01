@@ -1,11 +1,9 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { X, LogOut, AlertTriangle } from 'lucide-react';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { useLinkStore } from '../../stores/useLinkStore';
 
 export function LogoutConfirmModal() {
   const { isLogoutConfirmOpen, closeLogoutConfirm, logout, user } = useAuthStore();
-  const { showToast } = useLinkStore();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -18,12 +16,6 @@ export function LogoutConfirmModal() {
   }, [isLogoutConfirmOpen, closeLogoutConfirm]);
 
   if (!isLogoutConfirmOpen) return null;
-
-  const handleConfirmLogout = async () => {
-    await logout();
-    closeLogoutConfirm();
-    showToast('Berhasil keluar dari akun.');
-  };
 
   return (
     <div
@@ -80,7 +72,7 @@ export function LogoutConfirmModal() {
           </button>
           <button
             type="button"
-            onClick={handleConfirmLogout}
+            onClick={logout}
             className="flex-1 py-2.5 px-4 rounded-lg bg-red-500 hover:bg-red-600 active:bg-red-700 border-2 border-snip-ink dark:border-slate-500 text-xs font-black text-white cursor-pointer transition-colors shadow-neo-low active:translate-y-0.5 flex items-center justify-center gap-1.5"
           >
             <LogOut className="w-3.5 h-3.5" />

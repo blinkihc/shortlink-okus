@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { X, Lock, Mail, User, LogIn, UserPlus, ShieldAlert, Sparkles, Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { useLinkStore } from '../../stores/useLinkStore';
 
 export function AuthModal() {
   const { 
@@ -14,7 +13,6 @@ export function AuthModal() {
     isLoading 
   } = useAuthStore();
 
-  const { initializeStore, showToast } = useLinkStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,7 +32,6 @@ export function AuthModal() {
         setErrorMessage(res.message || 'Gagal masuk.');
         return;
       }
-      showToast('Berhasil masuk! Tautan Anda telah dimuat.');
     } else {
       if (!name.trim()) {
         setErrorMessage('Nama lengkap wajib diisi.');
@@ -45,10 +42,8 @@ export function AuthModal() {
         setErrorMessage(res.message || 'Gagal mendaftar.');
         return;
       }
-      showToast('Pendaftaran sukses! Tautan tamu otomatis diklaim ke akun Anda.');
     }
 
-    await initializeStore();
     setEmail('');
     setPassword('');
     setName('');

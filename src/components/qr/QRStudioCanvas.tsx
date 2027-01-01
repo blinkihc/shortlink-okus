@@ -4,12 +4,11 @@ import { useLinkStore } from '../../stores/useLinkStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import { renderQRToCanvas, downloadCanvasAsPng, generateQRSvgString, downloadSvgString } from '../../utils/qrGenerator';
 import { calculateContrastAgainstWhite } from '../../utils/contrastChecker';
-import { APP_CONFIG } from '../../config/appConfig';
 import { QRScannerModal } from './QRScannerModal';
 import type { QRModuleStyle } from '../../types';
 
 export function QRStudioCanvas() {
-  const { qrActiveUrl, qrConfig, updateQrConfig, setQrActiveUrl, showToast } = useLinkStore();
+  const { qrActiveUrl, qrPending, qrRestoreId, qrConfig, updateQrConfig, setQrActiveUrl, showToast } = useLinkStore();
   const { frames, fetchPublicFrames } = useAdminStore();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
@@ -18,6 +17,9 @@ export function QRStudioCanvas() {
     fetchPublicFrames();
   }, [fetchPublicFrames]);
 
+  const hasTarget = qrActiveUrl.trim().length > 0;
+  const paused = !!qrRestoreId || qrPending?.some(link => link.shortUrl === qrActiveUrl);
+  const canExport = hasTarget && !paused;
   const contrastInfo = calculateContrastAgainstWhite(qrConfig.fgColor);
 
   useEffect(() => {
@@ -27,12 +29,13 @@ export function QRStudioCanvas() {
   }, [qrActiveUrl, qrConfig]);
 
   const handleDownloadPng = () => {
-    if (!canvasRef.current) return;
+    if (!canExport || !canvasRef.current) return;
     downloadCanvasAsPng(canvasRef.current, `sniplink-qr-${Date.now()}.png`);
     showToast('Berkas PNG resolusi tinggi berhasil diunduh!');
   };
 
   const handleDownloadSvg = () => {
+    if (!canExport) return;
     const svg = generateQRSvgString(qrActiveUrl, qrConfig);
     downloadSvgString(svg, `sniplink-vector-${Date.now()}.svg`);
     showToast('Berkas SVG vektor murni berhasil diunduh!');
@@ -65,57 +68,59 @@ export function QRStudioCanvas() {
       </div>
 
       {/* QR Canvas Stage Card */}
-      <section className="card-neo flex flex-col items-center p-4 bg-white dark:bg-slate-900">
-        <div className="w-full flex items-center justify-between mb-3">
-          <div className={`px-2 py-0.5 rounded border text-[11px] font-extrabold flex items-center gap-1.5 ${contrastInfo.bgColorClass}`}>
-            <span className="w-2 h-2 rounded-full bg-current"></span>
-            <span>{contrastInfo.label}</span>
+      {hasTarget && (
+        <section className="card-neo flex flex-col items-center p-4 bg-white dark:bg-slate-900">
+          <div className="w-full flex items-center justify-between mb-3">
+            <div className={`px-2 py-0.5 rounded border text-[11px] font-extrabold flex items-center gap-1.5 ${contrastInfo.bgColorClass}`}>
+              <span className="w-2 h-2 rounded-full bg-current"></span>
+              <span>{contrastInfo.label}</span>
+            </div>
+            <div className="bg-snip-muted dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded px-2 py-0.5 text-[10px] font-extrabold text-snip-ink dark:text-slate-200">
+              300 DPI Ready
+            </div>
           </div>
-          <div className="bg-snip-muted dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded px-2 py-0.5 text-[10px] font-extrabold text-snip-ink dark:text-slate-200">
-            300 DPI Ready
-          </div>
-        </div>
 
-        {/* Frame Outer Wrapper - Tetap putih agar pembacaan kamera fisik 100% akurat */}
-        <div className="bg-white border-3 border-snip-ink dark:border-slate-300 rounded-lg shadow-neo-deep dark:shadow-[4px_4px_0px_#000000] p-4 pb-3 flex flex-col items-center gap-2 relative">
-          <div className="relative flex items-center justify-center">
-            <canvas 
-              ref={canvasRef} 
-              width={220} 
-              height={220} 
-              className="block rounded-md" 
-            />
+          {/* Frame Outer Wrapper - Tetap putih agar pembacaan kamera fisik 100% akurat */}
+          <div className="bg-white border-3 border-snip-ink dark:border-slate-300 rounded-lg shadow-neo-deep dark:shadow-[4px_4px_0px_#000000] p-4 pb-3 flex flex-col items-center gap-2 relative">
+            <div className="relative flex items-center justify-center">
+              <canvas
+                ref={canvasRef}
+                width={220}
+                height={220}
+                className="block rounded-md"
+              />
 
-            {qrConfig.hasLogo && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="w-11 h-11 bg-white border-2 border-snip-ink rounded-lg shadow-[2px_2px_0px_#131B2E] flex items-center justify-center text-snip-primary">
-                  <LinkIcon className="w-6 h-6" strokeWidth={3} />
+              {qrConfig.hasLogo && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <div className="w-11 h-11 bg-white border-2 border-snip-ink rounded-lg shadow-[2px_2px_0px_#131B2E] flex items-center justify-center text-snip-primary">
+                    <LinkIcon className="w-6 h-6" strokeWidth={3} />
+                  </div>
                 </div>
+              )}
+            </div>
+
+            {qrConfig.frameType !== 'none' && (
+              <div className="bg-snip-accent text-snip-ink border-2 border-snip-ink rounded-sm text-xs font-extrabold px-3 py-1 shadow-[2px_2px_0px_#131B2E] uppercase">
+                {(() => {
+                  const activeFrame = frames.find(f => f.kode === qrConfig.frameType);
+                  if (activeFrame) return activeFrame.teksCta;
+                  if (qrConfig.frameText) return qrConfig.frameText;
+                  if (qrConfig.frameType === 'scan-me') return 'SCAN ME!';
+                  if (qrConfig.frameType === 'menu') return 'LIHAT MENU';
+                  if (qrConfig.frameType === 'wifi') return 'FREE WI-FI';
+                  return 'SCAN ME!';
+                })()}
               </div>
             )}
           </div>
 
-          {qrConfig.frameType !== 'none' && (
-            <div className="bg-snip-accent text-snip-ink border-2 border-snip-ink rounded-sm text-xs font-extrabold px-3 py-1 shadow-[2px_2px_0px_#131B2E] uppercase">
-              {(() => {
-                const activeFrame = frames.find(f => f.kode === qrConfig.frameType);
-                if (activeFrame) return activeFrame.teksCta;
-                if (qrConfig.frameText) return qrConfig.frameText;
-                if (qrConfig.frameType === 'scan-me') return 'SCAN ME!';
-                if (qrConfig.frameType === 'menu') return 'LIHAT MENU';
-                if (qrConfig.frameType === 'wifi') return 'FREE WI-FI';
-                return 'SCAN ME!';
-              })()}
-            </div>
-          )}
-        </div>
-
-        {/* Target URL Pill */}
-        <div className="mt-3 bg-snip-bg dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded-md px-3 py-1.5 text-xs max-w-full truncate flex items-center gap-1.5">
-          <span className="font-extrabold text-snip-ink dark:text-slate-200 shrink-0">Target:</span>
-          <span className="font-bold text-snip-primary dark:text-sky-400 truncate">{qrActiveUrl}</span>
-        </div>
-      </section>
+          {/* Target URL Pill */}
+          <div className="mt-3 bg-snip-bg dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded-md px-3 py-1.5 text-xs max-w-full truncate flex items-center gap-1.5">
+            <span className="font-extrabold text-snip-ink dark:text-slate-200 shrink-0">Target:</span>
+            <span className="font-bold text-snip-primary dark:text-sky-400 truncate">{qrActiveUrl}</span>
+          </div>
+        </section>
+      )}
 
       {/* QR Controls Card */}
       <section className="card-neo flex flex-col gap-4">
@@ -127,7 +132,7 @@ export function QRStudioCanvas() {
           <input 
             type="text" 
             value={qrActiveUrl} 
-            onChange={e => setQrActiveUrl(e.target.value.trim() || APP_CONFIG.baseUrl)}
+            onChange={e => setQrActiveUrl(e.target.value.trim())}
             placeholder="https://..."
             className="input-neo text-xs"
           />
@@ -244,20 +249,27 @@ export function QRStudioCanvas() {
           />
         </div>
 
+        {paused && (
+          <p role="status" className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Unduhan dijeda sampai tautan terverifikasi. Kami akan memeriksanya lagi secara otomatis.
+          </p>
+        )}
         {/* Download Buttons */}
         <div className="grid grid-cols-2 gap-2 pt-2 border-t-2 border-snip-ink dark:border-slate-700">
           <button 
             type="button" 
+            disabled={!canExport}
             onClick={handleDownloadPng}
-            className="btn-neo-accent btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className="btn-neo-accent btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Unduh PNG (HD)</span>
           </button>
           <button 
             type="button" 
+            disabled={!canExport}
             onClick={handleDownloadSvg}
-            className="btn-neo-surface btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className="btn-neo-surface btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <FileCode className="w-3.5 h-3.5" />
             <span>Ekspor SVG</span>

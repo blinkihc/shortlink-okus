@@ -90,7 +90,7 @@ export const OnboardingHero: React.FC<OnboardingHeroProps> = ({ onComplete }) =>
           <div className="w-7 h-7 bg-snip-primary border-2 border-snip-ink dark:border-slate-600 rounded-md shadow-[2px_2px_0px_#131B2E] dark:shadow-[2px_2px_0px_#000000] flex items-center justify-center text-white">
             <Sparkles className="w-3.5 h-3.5" />
           </div>
-          <span className="text-sm font-black tracking-tight text-snip-ink dark:text-slate-100">Onboarding</span>
+          <span className="text-sm font-black tracking-tight text-snip-ink dark:text-slate-100">Panduan Osela</span>
         </div>
       </div>
 

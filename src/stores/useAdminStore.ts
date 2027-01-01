@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { CategoryItem, FrameAksiItem } from '../types';
-import { getAuthToken } from './useAuthStore';
+import { getAuthToken, useAuthStore, checkAccess, sessionGuard, onSessionChange } from './useAuthStore';
 
 interface AdminStoreState {
   guestLinkExpiryDays: number;
@@ -35,226 +35,81 @@ function getAuthHeader(): Record<string, string> {
   return headers;
 }
 
-export const useAdminStore = create<AdminStoreState>((set, get) => ({
-  guestLinkExpiryDays: 5,
-  categories: [],
-  frames: [],
-  isLoading: false,
-  isSavingSettings: false,
+function isAdmin() {
+  const { user, mustSetPassword } = useAuthStore.getState();
+  return user?.role === 'admin' && !mustSetPassword;
+}
 
-  fetchPublicSettings: async () => {
+export const useAdminStore = create<AdminStoreState>((set, get) => {
+  async function load(section: 'categories' | 'frames' | 'settings', admin = false) {
+    if (admin && !isAdmin()) return;
+    const current = sessionGuard();
+    if (admin) set({ isLoading: true });
     try {
-      const res = await fetch('/api/settings', { credentials: 'include' });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && body.data?.guestLinkExpiryDays) {
-          set({ guestLinkExpiryDays: body.data.guestLinkExpiryDays });
-        }
-      }
-    } catch (err) {
-      console.error('Gagal mengambil pengaturan publik:', err);
-    }
-  },
-
-  fetchPublicCategories: async () => {
-    try {
-      const res = await fetch('/api/categories', { credentials: 'include' });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ categories: body.data });
-        }
-      }
-    } catch (err) {
-      console.error('Gagal mengambil kategori publik:', err);
-    }
-  },
-
-  fetchPublicFrames: async () => {
-    try {
-      const res = await fetch('/api/frames', { credentials: 'include' });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ frames: body.data });
-        }
-      }
-    } catch (err) {
-      console.error('Gagal mengambil frame publik:', err);
-    }
-  },
-
-  fetchAdminCategories: async () => {
-    set({ isLoading: true });
-    try {
-      const res = await fetch('/api/admin/categories', {
-        credentials: 'include',
-        headers: getAuthHeader()
+      const res = await fetch('/api/' + (admin ? 'admin/' : '') + section, {
+        credentials: 'include', headers: admin ? getAuthHeader() : {}, cache: 'no-store'
       });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ categories: body.data });
-        }
+      if (!checkAccess(res, current) || !res.ok) return;
+      const body = await res.json();
+      if (!current() || !body.success) return;
+      if (section === 'settings') {
+        if (body.data?.guestLinkExpiryDays) set({ guestLinkExpiryDays: body.data.guestLinkExpiryDays });
+      } else if (Array.isArray(body.data)) {
+        set({ [section]: body.data });
       }
-    } catch (err) {
-      console.error('Gagal mengambil data kategori admin:', err);
+    } catch {
+      if (admin && current()) set({ categories: [], frames: [] });
     } finally {
-      set({ isLoading: false });
-    }
-  },
-
-  fetchAdminFrames: async () => {
-    set({ isLoading: true });
-    try {
-      const res = await fetch('/api/admin/frames', {
-        credentials: 'include',
-        headers: getAuthHeader()
-      });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ frames: body.data });
-        }
-      }
-    } catch (err) {
-      console.error('Gagal mengambil data frame admin:', err);
-    } finally {
-      set({ isLoading: false });
-    }
-  },
-
-  updateGuestExpiryDays: async (days: number) => {
-    set({ isSavingSettings: true });
-    try {
-      const res = await fetch('/api/admin/settings', {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: getAuthHeader(),
-        body: JSON.stringify({ guestLinkExpiryDays: days })
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        set({ guestLinkExpiryDays: body.data?.guestLinkExpiryDays || days });
-        return { success: true, message: body.message || 'Batas hari berhasil diperbarui.' };
-      }
-      return { success: false, message: body.message || 'Gagal memperbarui batas hari.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    } finally {
-      set({ isSavingSettings: false });
-    }
-  },
-
-  addCategory: async (nama: string) => {
-    try {
-      const res = await fetch('/api/admin/categories', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAuthHeader(),
-        body: JSON.stringify({ nama })
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminCategories();
-        return { success: true, message: body.message || 'Kategori berhasil ditambahkan.' };
-      }
-      return { success: false, message: body.message || 'Gagal menambahkan kategori.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    }
-  },
-
-  updateCategory: async (id: string, data: { nama?: string; isActive?: boolean }) => {
-    try {
-      const res = await fetch(`/api/admin/categories/${id}`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: getAuthHeader(),
-        body: JSON.stringify(data)
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminCategories();
-        return { success: true, message: body.message || 'Kategori berhasil diperbarui.' };
-      }
-      return { success: false, message: body.message || 'Gagal memperbarui kategori.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    }
-  },
-
-  deleteCategory: async (id: string) => {
-    try {
-      const res = await fetch(`/api/admin/categories/${id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: getAuthHeader()
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminCategories();
-        return { success: true, message: body.message || 'Kategori berhasil dihapus.' };
-      }
-      return { success: false, message: body.message || 'Gagal menghapus kategori.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    }
-  },
-
-  addFrame: async (data: { nama: string; teksCta: string; kode?: string }) => {
-    try {
-      const res = await fetch('/api/admin/frames', {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAuthHeader(),
-        body: JSON.stringify(data)
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminFrames();
-        return { success: true, message: body.message || 'Frame aksi berhasil ditambahkan.' };
-      }
-      return { success: false, message: body.message || 'Gagal menambahkan frame aksi.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    }
-  },
-
-  updateFrame: async (id: string, data: { nama?: string; teksCta?: string; kode?: string; isActive?: boolean }) => {
-    try {
-      const res = await fetch(`/api/admin/frames/${id}`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: getAuthHeader(),
-        body: JSON.stringify(data)
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminFrames();
-        return { success: true, message: body.message || 'Frame aksi berhasil diperbarui.' };
-      }
-      return { success: false, message: body.message || 'Gagal memperbarui frame aksi.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
-    }
-  },
-
-  deleteFrame: async (id: string) => {
-    try {
-      const res = await fetch(`/api/admin/frames/${id}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: getAuthHeader()
-      });
-      const body = await res.json();
-      if (res.ok && body.success) {
-        await get().fetchAdminFrames();
-        return { success: true, message: body.message || 'Frame aksi berhasil dihapus.' };
-      }
-      return { success: false, message: body.message || 'Gagal menghapus frame aksi.' };
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Terjadi kesalahan jaringan.' };
+      if (admin && current()) set({ isLoading: false });
     }
   }
-}));
+
+  async function save(path: string, method: string, data: object | undefined, success: string, failure: string) {
+    const cancelled = { success: false, message: 'Sesi berubah.' };
+    if (!isAdmin()) return cancelled;
+    const current = sessionGuard();
+    if (path === 'settings') set({ isSavingSettings: true });
+    try {
+      const res = await fetch('/api/admin/' + path, {
+        method, credentials: 'include', headers: getAuthHeader(), body: JSON.stringify(data)
+      });
+      if (!checkAccess(res, current)) return cancelled;
+      const body = await res.json();
+      if (!current()) return cancelled;
+      if (!res.ok || !body.success) return { success: false, message: body.message || failure };
+      if (path === 'settings') set({ guestLinkExpiryDays: body.data.guestLinkExpiryDays });
+      else if (path.startsWith('categories')) await get().fetchAdminCategories();
+      else await get().fetchAdminFrames();
+      return current() ? { success: true, message: body.message || success } : cancelled;
+    } catch {
+      return { success: false, message: failure };
+    } finally {
+      if (path === 'settings' && current()) set({ isSavingSettings: false });
+    }
+  }
+
+  return {
+    guestLinkExpiryDays: 5, categories: [], frames: [], isLoading: false, isSavingSettings: false,
+    fetchPublicSettings: () => load('settings'),
+    fetchPublicCategories: () => load('categories'),
+    fetchPublicFrames: () => load('frames'),
+    fetchAdminCategories: () => load('categories', true),
+    fetchAdminFrames: () => load('frames', true),
+    updateGuestExpiryDays: days => save('settings', 'PATCH', { guestLinkExpiryDays: days },
+      'Batas hari berhasil diperbarui.', 'Gagal memperbarui batas hari.'),
+    addCategory: nama => save('categories', 'POST', { nama },
+      'Kategori berhasil ditambahkan.', 'Gagal menambahkan kategori.'),
+    updateCategory: (id, data) => save('categories/' + id, 'PATCH', data,
+      'Kategori berhasil diperbarui.', 'Gagal memperbarui kategori.'),
+    deleteCategory: id => save('categories/' + id, 'DELETE', undefined,
+      'Kategori berhasil dihapus.', 'Gagal menghapus kategori.'),
+    addFrame: data => save('frames', 'POST', data,
+      'Frame aksi berhasil ditambahkan.', 'Gagal menambahkan frame aksi.'),
+    updateFrame: (id, data) => save('frames/' + id, 'PATCH', data,
+      'Frame aksi berhasil diperbarui.', 'Gagal memperbarui frame aksi.'),
+    deleteFrame: id => save('frames/' + id, 'DELETE', undefined,
+      'Frame aksi berhasil dihapus.', 'Gagal menghapus frame aksi.')
+  };
+});
+
+onSessionChange(() => useAdminStore.setState(useAdminStore.getInitialState()));

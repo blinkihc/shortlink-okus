@@ -1,8 +1,6 @@
 import { create } from 'zustand';
 import type { LinkItem, LinkCategory, QrStudioConfig, TabType } from '../types';
-import { getDb } from '../db/indexedDb';
-import { APP_CONFIG } from '../config/appConfig';
-import { useAuthStore, getAuthToken } from './useAuthStore';
+import { useAuthStore, getAuthToken, sessionGuard, onSessionChange, checkAccess } from './useAuthStore';
 
 interface LinkStoreState {
   links: LinkItem[];
@@ -10,11 +8,15 @@ interface LinkStoreState {
   selectedCategory: LinkCategory | 'all';
   searchQuery: string;
   qrActiveUrl: string;
+  qrSelectionLocked: boolean;
+  qrPending: Pick<LinkItem, 'id' | 'shortUrl'>[] | null;
+  qrRestoreId: string | null;
   qrConfig: QrStudioConfig;
   toastMessage: string | null;
   toastSuccess: boolean;
 
-  initializeStore: () => Promise<void>;
+  loadFailed: boolean;
+  initializeStore: (options?: { recheckDelete?: string; verify?: boolean }) => Promise<LinkItem[] | undefined>;
   addLink: (linkData: {
     originalUrl: string;
     shortSlug: string;
@@ -46,19 +48,185 @@ const DEFAULT_QR_CONFIG: QrStudioConfig = {
   ecLevel: 'H'
 };
 
-function checkIsMember(): boolean {
-  if (typeof window === 'undefined') return false;
-  return Boolean(useAuthStore.getState().user || getAuthToken());
+function linkHeaders(): Record<string, string> {
+  const token = getAuthToken();
+  if (token) return { Authorization: `Bearer ${token}` };
+  const { user, guestToken } = useAuthStore.getState();
+  return user ? {} : { 'x-guest-token': guestToken };
 }
 
-function getGuestToken(): string {
-  if (typeof window === 'undefined') return '';
-  let token = localStorage.getItem('sniplink_guest_token');
-  if (!token) {
-    token = `gst-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-    localStorage.setItem('sniplink_guest_token', token);
+class LinkDenied extends Error {}
+
+async function changeLink(method: 'POST' | 'PATCH' | 'DELETE', id: string, data?: object) {
+  const suffix = method === 'POST' ? '' : '/' + encodeURIComponent(id) + (method === 'PATCH' ? '/pin' : '');
+  const headers = linkHeaders();
+  const sameSession = sessionGuard();
+  try {
+    const res = await fetch('/api/links' + suffix, {
+      method, credentials: 'include', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    if (!checkAccess(res, sameSession)) throw new Error();
+    const body = await res.json();
+    if (!sameSession()) throw new Error();
+    if (res.status >= 400 && res.status < 500) {
+      throw new LinkDenied(body.message || 'Perubahan ditolak.');
+    }
+    if (!res.ok || !body.success || (method !== 'DELETE' && !body.data?.id)) throw new Error();
+    return body.data as LinkItem;
+  } catch (error) {
+    if (!sameSession()) throw new Error('Sesi berubah.');
+    // Hanya ulangi pembacaan bila hasil penulisan belum pasti.
+    if (!(error instanceof LinkDenied)) {
+      await useLinkStore.getState().initializeStore({ recheckDelete: method === 'DELETE' ? id : undefined });
+    }
+    const message = error instanceof LinkDenied ? error.message : 'Perubahan belum terkonfirmasi. Periksa koleksi.';
+    if (sameSession()) useLinkStore.getState().showToast(message, false);
+    throw new Error(message);
   }
-  return token;
+}
+
+// Balasan GET dan POST lama tidak boleh menghidupkan kembali ID yang sudah dihapus.
+const deletedIds = new Set<string>();
+let collectionRequest = 0;
+let deletionChannel: BroadcastChannel | undefined;
+const deletionSignal = 'sniplink_deletion_revision';
+const blankKey = 'sniplink_qr_blank';
+
+// Simpan ID sementara saja. URL harus berasal dari koleksi sesi yang telah diverifikasi.
+function qrMarker(state: LinkStoreState) {
+  const pending = state.qrRestoreId ?? state.qrPending?.find(link => link.shortUrl === state.qrActiveUrl)?.id;
+  if (pending) return 'pending:' + pending;
+  return state.qrSelectionLocked && !state.qrActiveUrl ? '1' : null;
+}
+
+export function clearQrMarker() {
+  try { sessionStorage.removeItem(blankKey); } catch { /* Penyimpanan dibatasi. */ }
+}
+
+export function readQrMarker() {
+  try { return sessionStorage.getItem(blankKey); } catch { return null; }
+}
+
+function applyDeletion(id: string, shortUrl: string | undefined, publish: boolean) {
+  if (deletedIds.has(id)) return;
+  deletedIds.add(id);
+  useLinkStore.setState(({ links, qrActiveUrl, qrSelectionLocked }) => {
+    // Alias yang sama dapat sudah dibuat ulang dengan ID baru.
+    const target = links.find(link => link.shortUrl === qrActiveUrl);
+    const clear = target ? target.id === id : qrActiveUrl === shortUrl;
+    return {
+      links: links.filter(link => link.id !== id),
+      qrActiveUrl: clear ? '' : qrActiveUrl,
+      qrSelectionLocked: qrSelectionLocked || clear
+    };
+  });
+  if (publish) {
+    deletionChannel?.postMessage({ id, shortUrl, userId: useAuthStore.getState().user?.id ?? null });
+    // Penanda acak saja. Tautan dan identitas sesi tidak disimpan.
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem(deletionSignal, crypto.randomUUID()); } catch { /* Penyimpanan penuh. */ }
+    }
+  }
+}
+
+// Satu pendengar selama layar sesi terpasang. Tab yang dibekukan bisa melewatkan pesan.
+export function watchLinkDeletions() {
+  const sameSession = sessionGuard();
+  const { user, guestToken } = useAuthStore.getState();
+  const browser = typeof window !== 'undefined';
+  let active = true;
+  const current = () => active && sameSession() && (!!user || !browser || guestToken === localStorage.getItem('sniplink_guest_token'));
+  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('sniplink:deleted');
+  deletionChannel = channel;
+  if (channel) channel.onmessage = ({ data }) => {
+    if (!current() || data?.userId !== (user?.id ?? null) || typeof data.id !== 'string' || !data.id) return;
+    applyDeletion(data.id, data.shortUrl, false);
+  };
+
+  let checked = browser ? localStorage.getItem(deletionSignal) : null;
+  let checking = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1000;
+  function schedule() {
+    if (!browser || retry || !current() || document.hidden || !useLinkStore.getState().qrPending) return;
+    retry = setTimeout(() => {
+      retry = undefined;
+      void resume();
+    }, delay);
+    delay = Math.min(delay * 2, 15000);
+  }
+  // Muat ulang dari tab latar dapat mendahului fokus dan pemeriksaan pertama.
+  function markPending() {
+    if (!current()) return;
+    const revision = localStorage.getItem(deletionSignal);
+    const { links, qrPending } = useLinkStore.getState();
+    if (!qrPending && links.length && revision && revision !== checked) {
+      useLinkStore.setState({ qrPending: links.map(({ id, shortUrl }) => ({ id, shortUrl })) });
+    }
+  }
+  async function resume() {
+    if (checking || !current() || document.hidden) return;
+    markPending();
+    const { qrPending, initializeStore } = useLinkStore.getState();
+    if (!qrPending) return;
+    const revision = localStorage.getItem(deletionSignal);
+    checking = true;
+    try {
+      if (await initializeStore({ verify: true })) checked = revision;
+    } finally {
+      checking = false;
+      if (current() && revision !== localStorage.getItem(deletionSignal)) void resume();
+      else schedule();
+    }
+  }
+
+  const marker = browser ? readQrMarker() : null;
+  if (marker) {
+    useLinkStore.setState({
+      qrSelectionLocked: true,
+      qrRestoreId: marker.startsWith('pending:') ? marker.slice(8) : null
+    });
+  }
+  const stopTracking = useLinkStore.subscribe((next, previous) => {
+    if (!browser) return;
+    if (next.qrPending) schedule();
+    else {
+      clearTimeout(retry);
+      retry = undefined;
+      delay = 1000;
+    }
+    const marker = qrMarker(next);
+    if (marker === qrMarker(previous)) return;
+    try {
+      if (marker) sessionStorage.setItem(blankKey, marker);
+      else clearQrMarker();
+    } catch { /* Status masih berlaku selama tab terbuka. */ }
+  });
+  const fallback = (event: StorageEvent) => {
+    if (event.key === deletionSignal) void resume();
+  };
+  if (browser) {
+    window.addEventListener('pagehide', markPending);
+    window.addEventListener('online', resume);
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
+    if (!channel) window.addEventListener('storage', fallback);
+  }
+  return () => {
+    active = false;
+    clearTimeout(retry);
+    stopTracking();
+    channel?.close();
+    if (deletionChannel === channel) deletionChannel = undefined;
+    if (browser) {
+      window.removeEventListener('pagehide', markPending);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('storage', fallback);
+    }
+  };
 }
 
 export const useLinkStore = create<LinkStoreState>((set, get) => ({
@@ -67,259 +235,111 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
   selectedCategory: 'all',
   searchQuery: '',
   qrActiveUrl: '',
+  qrSelectionLocked: false,
+  qrPending: null,
+  qrRestoreId: null,
   qrConfig: { ...DEFAULT_QR_CONFIG },
   toastMessage: null,
   toastSuccess: true,
 
-  initializeStore: async () => {
-    const isMember = checkIsMember();
-    const guestToken = !isMember ? getGuestToken() : '';
-    const authToken = getAuthToken();
-
-    const headers: Record<string, string> = {};
-    if (guestToken) headers['x-guest-token'] = guestToken;
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
+  loadFailed: false,
+  initializeStore: async ({ recheckDelete, verify } = {}) => {
+    const request = ++collectionRequest;
+    const version = deletedIds.size;
+    const sameSession = sessionGuard();
+    const before = get().links;
+    // Pada pembukaan awal, tetap muat tautan lain dan saring ID yang baru dihapus.
+    const current = () => request === collectionRequest && sameSession() && (version === deletedIds.size || (!before.length && !get().links.length));
     try {
       const res = await fetch('/api/links', {
-        credentials: 'include',
-        headers
+        credentials: 'include', headers: linkHeaders(), cache: 'no-store', signal: AbortSignal.timeout(10000)
       });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ links: body.data, qrActiveUrl: body.data.length > 0 ? body.data[0].shortUrl : '' });
-
-          if (typeof window !== 'undefined' && 'indexedDB' in window) {
-            try {
-              const db = getDb();
-              if (isMember) {
-                // Member: data tersimpan permanen di database server, JANGAN disimpan di IndexedDB device
-                await db.links.clear();
-              } else {
-                // Non-member: sinkronkan ke IndexedDB device lokal (maksimal 5 hari)
-                await db.links.clear();
-                const now = Date.now();
-                const validLinks = body.data.filter((l: LinkItem) => {
-                  if (l.expiresAt) return new Date(l.expiresAt).getTime() > now;
-                  return true;
-                });
-                if (validLinks.length > 0) {
-                  await db.links.bulkAdd(validLinks);
-                }
-              }
-            } catch (err) {
-              console.warn('Gagal sinkronisasi IndexedDB:', err);
-            }
-          }
-          return;
-        }
+      if (!checkAccess(res, sameSession) || !current()) return;
+      const body = await res.json();
+      if (!current()) return;
+      if (!res.ok || !body.success || !Array.isArray(body.data)) throw new Error();
+      const links: LinkItem[] = body.data.filter((link: LinkItem) => !deletedIds.has(link.id));
+      const { qrPending, qrRestoreId, qrActiveUrl, qrSelectionLocked } = get();
+      const previous = qrPending ?? before;
+      const target = previous.find(link => link.shortUrl === qrActiveUrl);
+      const removed = recheckDelete ? previous.find(link => link.id === recheckDelete) : target;
+      if (removed && !links.some(link => link.id === removed.id)) {
+        applyDeletion(removed.id, removed.shortUrl, !!recheckDelete);
       }
+      // Saat pulih, cocokkan ID lama. Jangan memilih tautan pengganti.
+      const selectedId = qrRestoreId ?? target?.id;
+      const selected = selectedId ? links.find(link => link.id === selectedId) : undefined;
+      const nextUrl = selectedId ? selected?.shortUrl ?? ''
+        : qrSelectionLocked || recheckDelete || verify ? qrActiveUrl : links[0]?.shortUrl ?? '';
+      set({
+        links, qrActiveUrl: nextUrl, loadFailed: false, qrPending: null, qrRestoreId: null,
+        qrSelectionLocked: qrSelectionLocked || (!!selectedId && !selected)
+      });
+      return links;
     } catch {
-      // API tidak terjangkau (offline / dev standalone)
-    }
-
-    // Fallback saat offline: hanya non-member yang membaca dari IndexedDB lokal device (maksimal 5 hari)
-    if (!isMember) {
-      try {
-        if (typeof window !== 'undefined' && 'indexedDB' in window) {
-          const db = getDb();
-          const storedLinks = await db.links.toArray();
-          const now = Date.now();
-          const validLinks = storedLinks.filter(l => {
-            if (l.expiresAt) {
-              return new Date(l.expiresAt).getTime() > now;
-            }
-            if (l.createdAt) {
-              const age = now - new Date(l.createdAt).getTime();
-              return age <= 5 * 24 * 60 * 60 * 1000;
-            }
-            return true;
-          });
-
-          // Bersihkan tautan kadaluwarsa (> 5 hari) dari IndexedDB lokal
-          const expiredIds = storedLinks.filter(l => !validLinks.includes(l)).map(l => l.id);
-          for (const expId of expiredIds) {
-            await db.links.delete(expId);
-          }
-
-          set({ links: validLinks, qrActiveUrl: validLinks.length > 0 ? validLinks[0].shortUrl : '' });
-        }
-      } catch (err) {
-        console.warn('Gagal membaca IndexedDB, menggunakan data in-memory:', err);
+      if (current()) {
+        const pending = get().qrPending ?? before.map(({ id, shortUrl }) => ({ id, shortUrl }));
+        set({
+          // Setelah hapus, muat kembali pilihan saat tersambung meski Studio kosong.
+          qrPending: pending.length || qrMarker(get()) ? pending : null,
+          ...(!verify && { links: [], loadFailed: true })
+        });
       }
-    } else {
-      // Member tidak membaca dari IndexedDB lokal
-      set({ links: [], qrActiveUrl: '' });
+      return undefined;
     }
   },
 
   addLink: async (data) => {
-    const isMember = checkIsMember();
-    const guestToken = !isMember ? getGuestToken() : '';
-    const authToken = getAuthToken();
-
-    const headers: Record<string, string> = { 
-      'Content-Type': 'application/json'
-    };
-    if (guestToken) headers['x-guest-token'] = guestToken;
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
-    try {
-      const res = await fetch('/api/links', {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: JSON.stringify(data)
-      });
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && body.data) {
-          const created = body.data;
-          set({ links: [created, ...get().links] });
-
-          if (!isMember && typeof window !== 'undefined' && 'indexedDB' in window) {
-            // Hanya non-member yang disimpan ke IndexedDB device lokal (maksimal 5 hari)
-            try { await getDb().links.add(created); } catch {}
-          }
-
-          get().showToast('Tautan ringkas berhasil dibuat!');
-          return created;
-        }
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        const msg = errData.message || 'Gagal menyimpan tautan.';
-        get().showToast(msg, false);
-        throw new Error(msg);
-      }
-    } catch (err: any) {
-      if (err.message && err.message.includes('Mode Tamu')) {
-        throw err;
-      }
-      // Fallback ke penyimpanan lokal jika non-member dan offline
-      if (!isMember) {
-        const now = new Date().toISOString();
-        const expiryDate = new Date();
-        expiryDate.setDate(expiryDate.getDate() + 5);
-        const newLink: LinkItem = {
-          id: `link-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-          originalUrl: data.originalUrl,
-          shortSlug: data.shortSlug,
-          shortUrl: APP_CONFIG.formatShortUrl(data.shortSlug),
-          category: data.category,
-          isActive: true,
-          isPinned: false,
-          pinCode: data.pinCode,
-          expiresAt: expiryDate.toISOString(),
-          createdAt: now,
-          updatedAt: now,
-          clicks: 0,
-          scans: 0,
-          qrConfig: data.qrConfig || { ...get().qrConfig }
-        };
-
-        const updated = [newLink, ...get().links];
-        set({ links: updated });
-
-        try {
-          if (typeof window !== 'undefined' && 'indexedDB' in window) {
-            const db = getDb();
-            await db.links.add(newLink);
-          }
-        } catch (e) {
-          console.error('Gagal menyimpan ke Dexie:', e);
-        }
-
-        get().showToast('Tautan ringkas tersimpan di perangkat lokal.');
-        return newLink;
-      }
-      throw err;
-    }
+    const current = sessionGuard();
+    const created = await changeLink('POST', '', data);
+    if (!current()) throw new Error("Sesi berubah.");
+    if (deletedIds.has(created.id)) throw new Error('Tautan sudah dihapus.');
+    set({ links: [created, ...get().links.filter(l => l.id !== created.id)] });
+    get().showToast('Tautan ringkas berhasil dibuat!');
+    return created;
   },
 
-  togglePin: async (id: string) => {
-    const isMember = checkIsMember();
-    const authToken = getAuthToken();
-    const headers: Record<string, string> = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
-    const updated = get().links.map(item => {
-      if (item.id === id) {
-        return { ...item, isPinned: !item.isPinned, updatedAt: new Date().toISOString() };
-      }
-      return item;
-    });
-    set({ links: updated });
-
+  togglePin: async (id) => {
+    const current = sessionGuard();
     try {
-      fetch(`/api/links/${id}/pin`, { method: 'PATCH', headers, credentials: 'include' }).catch(() => {});
-      if (!isMember && typeof window !== 'undefined' && 'indexedDB' in window) {
-        const target = updated.find(l => l.id === id);
-        if (target) await getDb().links.put(target);
-      }
-    } catch (e) {
-      console.error('Gagal memperbarui pin:', e);
-    }
+      const updated = await changeLink('PATCH', id);
+      if (!current()) return;
+      set({ links: get().links.map(l => l.id === id ? updated : l) });
+    } catch { /* Pesan ditangani oleh changeLink. */ }
   },
 
-  deleteLink: async (id: string) => {
-    const isMember = checkIsMember();
-    const authToken = getAuthToken();
-    const headers: Record<string, string> = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
-    const updated = get().links.filter(l => l.id !== id);
-    set({ links: updated });
-
+  deleteLink: async (id) => {
+    const current = sessionGuard();
+    const deletedUrl = get().links.find(link => link.id === id)?.shortUrl;
     try {
-      fetch(`/api/links/${id}`, { method: 'DELETE', headers, credentials: 'include' }).catch(() => {});
-      if (!isMember && typeof window !== 'undefined' && 'indexedDB' in window) {
-        await getDb().links.delete(id);
-      }
-    } catch (e) {
-      console.error('Gagal menghapus tautan dari Dexie:', e);
-    }
-    get().showToast('Tautan berhasil dihapus.');
+      await changeLink('DELETE', id);
+      if (!current()) return;
+      applyDeletion(id, deletedUrl, true);
+      get().showToast('Tautan berhasil dihapus.');
+    } catch { /* Pesan ditangani oleh changeLink. */ }
   },
 
   incrementClicks: async (id: string) => {
-    const isMember = checkIsMember();
     const updated = get().links.map(l => l.id === id ? { ...l, clicks: l.clicks + 1 } : l);
     set({ links: updated });
-    try {
-      if (!isMember && typeof window !== 'undefined' && 'indexedDB' in window) {
-        const target = updated.find(l => l.id === id);
-        if (target) await getDb().links.put(target);
-      }
-    } catch (e) {
-      console.error('Gagal update clicks:', e);
-    }
   },
 
   incrementScans: async (id: string) => {
-    const isMember = checkIsMember();
     const updated = get().links.map(l => l.id === id ? { ...l, scans: l.scans + 1 } : l);
     set({ links: updated });
-    try {
-      if (!isMember && typeof window !== 'undefined' && 'indexedDB' in window) {
-        const target = updated.find(l => l.id === id);
-        if (target) await getDb().links.put(target);
-      }
-    } catch (e) {
-      console.error('Gagal update scans:', e);
-    }
   },
 
   setActiveTab: (tab) => set({ activeTab: tab }),
   setSelectedCategory: (category) => set({ selectedCategory: category }),
   setSearchQuery: (query) => set({ searchQuery: query }),
-  setQrActiveUrl: (url) => set({ qrActiveUrl: url }),
+  setQrActiveUrl: (url) => set({ qrActiveUrl: url, qrSelectionLocked: true, qrRestoreId: null }),
   updateQrConfig: (config) => set({ qrConfig: { ...get().qrConfig, ...config } }),
 
   showToast: (message, isSuccess = true) => {
+    const current = sessionGuard();
     set({ toastMessage: message, toastSuccess: isSuccess });
     setTimeout(() => {
-      if (get().toastMessage === message) {
+      if (current() && get().toastMessage === message) {
         set({ toastMessage: null });
       }
     }, 2800);
@@ -328,19 +348,13 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
   hideToast: () => set({ toastMessage: null }),
 
   resetToDefault: async () => {
-    const isMember = checkIsMember();
-    if (!isMember) {
-      try {
-        if (typeof window !== 'undefined' && 'indexedDB' in window) {
-          const db = getDb();
-          await db.links.clear();
-        }
-      } catch (e) {
-        console.error('Gagal reset data:', e);
-      }
-    }
     set({ links: [], qrActiveUrl: '' });
     get().showToast('Data tautan berhasil dibersihkan.');
   }
 }));
 
+
+onSessionChange(() => {
+  deletedIds.clear();
+  useLinkStore.setState(useLinkStore.getInitialState());
+});

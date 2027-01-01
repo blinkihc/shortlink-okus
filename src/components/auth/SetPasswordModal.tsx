@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { useLinkStore } from '../../stores/useLinkStore';
 
 export function SetPasswordModal() {
   const { user, mustSetPassword, setPassword, isLoading } = useAuthStore();
-  const { showToast } = useLinkStore();
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -36,7 +34,6 @@ export function SetPasswordModal() {
       return;
     }
 
-    showToast('Kata sandi berhasil dibuat! Akun Anda kini terlindungi.');
     setNewPassword('');
     setConfirmPassword('');
   };
