@@ -23,7 +23,7 @@ linkRepo.cleanupExpiredGuestLinks();
 
 const app = new Hono();
 const PORT = Number(process.env.PORT) || 8080;
-const DOMAIN = process.env.VITE_APP_DOMAIN || 'okus.me';
+const DOMAIN = process.env.VITE_APP_DOMAIN || 'osela.id';
 const JWT_SECRET = process.env.JWT_SECRET || 'okus-secret-key-super-secure-neo-pop-2026';
 const COOKIE_NAME = 'auth_token';
 
@@ -834,6 +834,9 @@ app.get('/:slug', (c, next) => {
 // 6. Penyajian Berkas Frontend Statis (Production Static Files & SPA Fallback)
 if (existsSync('./dist')) {
   app.use('/assets/*', serveStatic({ root: './dist' }));
+  for (const file of ["familjen-grotesk.woff2", "osela-logo-arang.svg", "osela-logo-kunyit.svg"]) {
+    app.use(`/${file}`, serveStatic({ path: `./dist/${file}` }));
+  }
   app.use('/favicon.svg', serveStatic({ path: './dist/favicon.svg' }));
   app.use('/manifest.json', serveStatic({ path: './dist/manifest.json' }));
   app.use('/sw.js', serveStatic({ path: './dist/sw.js' }));

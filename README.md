@@ -1,4 +1,4 @@
-# SnipLink & Playful QR Studio (okus.me)
+# Osela & Playful QR Studio (osela.id)
 
 [![React 19](https://img.shields.io/badge/React-19-blue.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue.svg)](https://www.typescriptlang.org/)
@@ -9,13 +9,13 @@
 [![A11y](https://img.shields.io/badge/WCAG%202.1-AA%20Compliant-orange.svg)](https://www.w3.org/WAI/standards-guidelines/wcag/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Aplikasi pemendek tautan (*Smart URL Shortener*) dan studio kode QR (Quick Response / Respon Cepat) modern bergaya estetika **Neo-Pop** dengan dukungan domain kustom **okus.me**. Dibangun dengan prinsip *offline-first* menggunakan IndexedDB (Dexie) dan standar aksesibilitas WCAG (Web Content Accessibility Guidelines) AA.
+Aplikasi pemendek tautan (*Smart URL Shortener*) dan studio kode QR (Quick Response / Respon Cepat) modern dengan dukungan domain kustom **osela.id**. Dibangun dengan prinsip *offline-first* menggunakan IndexedDB (Dexie) dan standar aksesibilitas WCAG (Web Content Accessibility Guidelines) AA.
 
 ---
 
 ## Fitur Utama
 
-- ⚡ **Pemendek Tautan Pintar (*Smart URL Shortener*)**: Memotong tautan panjang dengan domain resmi `https://okus.me/{slug}` atau alias kustom pilihan pengguna.
+- ⚡ **Pemendek Tautan Pintar (*Smart URL Shortener*)**: Memotong tautan panjang dengan domain resmi `https://osela.id/{slug}` atau alias kustom pilihan pengguna.
 - 🏷️ **Pembangun Parameter UTM (*UTM Builder*)**: Mendukung pelacakan kampanye pemasaran terstandarisasi (`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`).
 - 🔒 **Proteksi PIN (Keamanan)**: Kunci akses tautan rahasia dengan 4 digit angka PIN terenkripsi SHA-256 via Web Crypto API (Application Programming Interface / Antarmuka Pemrograman Aplikasi).
 - 🎨 **Playful QR Studio**: Generator kode QR kustom siap cetak (300 DPI / Dots Per Inch / Titik Per Inci) dengan 5 palet warna solid anti-kamuflase, aneka bentuk modul pixel (*chunky*, *dots*, *squircle*), dan stiker bingkai CTA (Call To Action / Ajakan Bertindak).
@@ -43,6 +43,10 @@ Aplikasi pemendek tautan (*Smart URL Shortener*) dan studio kode QR (Quick Respo
 | **Test Runner** | Bun Test (37 Unit Tests Lolos 100%) |
 
 ---
+
+## Domain tautan
+
+Gunakan `VITE_APP_DOMAIN=osela.id` saat membangun aplikasi dan saat menjalankan server. Nilai di panel dapat menimpa bawaan. Sebelum mengaktifkan domain baru, pastikan HTTPS kedua domain berfungsi dan `okus.me` tetap mengarah ke layanan dan basis data yang sama agar tautan serta QR lama tetap berlaku. Alamat masuk admin lama tetap sama.
 
 ## Memulai Cepat (Panduan Pengembang)
 
@@ -90,7 +94,7 @@ Aset siap rilis akan dihasilkan di folder `dist/`.
 ├── public/                      # Aset statis, manifest PWA, & Service Worker
 ├── src/
 │   ├── components/              # Komponen React (Shortener, QR, Links, Analytics)
-│   ├── config/                  # Konfigurasi terpusat (APP_CONFIG okus.me)
+│   ├── config/                  # Konfigurasi terpusat (APP_CONFIG osela.id)
 │   ├── db/                      # Skema basis data lokal IndexedDB Dexie
 │   ├── stores/                  # Toko status Zustand (Links, Theme, Analytics)
 │   ├── types/                   # Definisi tipe TypeScript

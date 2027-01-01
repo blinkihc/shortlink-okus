@@ -1,3 +1,5 @@
+ARG VITE_APP_DOMAIN=osela.id
+
 # =========================================================
 # Tahap 1: Kompilasi Sumber Daya Frontend (Builder Stage)
 # =========================================================
@@ -15,7 +17,7 @@ RUN bun install
 COPY . .
 
 # Konfigurasi argumen build domain produksi
-ARG VITE_APP_DOMAIN=okus.me
+ARG VITE_APP_DOMAIN
 ARG VITE_APP_ENV=production
 
 ENV VITE_APP_DOMAIN=$VITE_APP_DOMAIN
@@ -38,12 +40,15 @@ RUN bun install --production
 # Salin kode peladen, definisi tipe, dan artefak frontend dist
 COPY server/ ./server/
 COPY src/types/ ./src/types/
+COPY src/utils/linkFields.ts ./src/utils/linkFields.ts
 COPY --from=builder /app/dist ./dist
 
 # Siapkan direktori penyimpanan SQLite persisten
 RUN mkdir -p /app/data && chown -R bun:bun /app
 
 # Konfigurasi variabel lingkungan produksi
+ARG VITE_APP_DOMAIN
+ENV VITE_APP_DOMAIN=$VITE_APP_DOMAIN
 ENV NODE_ENV=production
 ENV PORT=8080
 ENV DATABASE_PATH=/app/data/sniplink-production.db

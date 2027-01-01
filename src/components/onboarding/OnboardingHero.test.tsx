@@ -9,7 +9,7 @@ describe("OnboardingHero Component & Features Test", () => {
   it("should have exactly 3 onboarding feature definitions", () => {
     // Verifikasi 3 fitur utama SnipLink sesuai cetak biru onboarding-hero
     const expectedFeatures = [
-      { id: 1, name: "Pemendek Tautan & PIN", slug: "okus.me" },
+      { id: 1, name: "Pemendek Tautan & PIN", slug: "osela.id" },
       { id: 2, name: "QR Studio Kustom", format: "PNG/SVG" },
       { id: 3, name: "Analitik Riil Akurat", metric: "No Bot" }
     ];

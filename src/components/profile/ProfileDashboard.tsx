@@ -1,4 +1,5 @@
 import { ChevronRight, Download, HelpCircle, LogOut, Settings, User } from 'lucide-react';
+import { APP_CONFIG } from '../../config/appConfig';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useLinkStore } from '../../stores/useLinkStore';
 import { useAdminStore } from '../../stores/useAdminStore';
@@ -79,6 +80,6 @@ export function ProfileDashboard({ onOpenInstallModal, onOpenOnboarding }: Profi
         {user && <button className="account-soft sign-out" onClick={openLogoutConfirm}><LogOut size={20} />Keluar</button>}
       </div>
     </div>
-    <footer>Osela · <strong>okus.me</strong></footer>
+    <footer>Osela · <strong>{APP_CONFIG.defaultDomain}</strong></footer>
   </div>;
 }

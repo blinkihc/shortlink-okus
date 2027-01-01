@@ -1,6 +1,6 @@
 # Panduan Lengkap Deployment ke VPS Menggunakan Easypanel
 
-Dokumen teknis resmi untuk menerapkan (*deploy*) aplikasi SnipLink (`okus.me`) dari repositori GitHub ke peladen VPS (*Virtual Private Server*) menggunakan panel kontrol modern **Easypanel** (berbasis Docker & Traefik).
+Dokumen teknis resmi untuk menerapkan (*deploy*) aplikasi SnipLink (`osela.id`) dari repositori GitHub ke peladen VPS (*Virtual Private Server*) menggunakan panel kontrol modern **Easypanel** (berbasis Docker & Traefik).
 
 ---
 
@@ -27,7 +27,7 @@ Easypanel mengotomatisasi kontainerisasi aplikasi di atas Docker:
     │  Traefik Ingress  │ <── Port 443 / 80
     └─────────▲─────────┘
               │
-[ Pengguna Akhir: https://okus.me ]
+[ Pengguna Akhir: https://osela.id ]
 ```
 
 ---
@@ -37,7 +37,7 @@ Easypanel mengotomatisasi kontainerisasi aplikasi di atas Docker:
 Pastikan hal-hal berikut telah terpenuhi:
 1. **Domain DNS (Domain Name System)**:
    - Tambahkan **A Record** pada DNS domain Anda:
-     - Host: `@` (atau `okus.me`) -> Nilai: `[ALAMAT_IP_VPS_ANDA]`
+     - Host: `@` (atau `osela.id`) -> Nilai: `[ALAMAT_IP_VPS_ANDA]`
      - Host: `www` -> Nilai: `[ALAMAT_IP_VPS_ANDA]`
 2. **Repositori GitHub**:
    - URL: `https://github.com/blinkihc/shortlink-okus`
@@ -91,7 +91,7 @@ Pastikan hal-hal berikut telah terpenuhi:
 ### Langkah 5: Konfigurasi Variabel Lingkungan & Volume
 1. Buka tab **"Environment"**:
    ```env
-   VITE_APP_DOMAIN=okus.me
+   VITE_APP_DOMAIN=osela.id
    VITE_APP_ENV=production
    PORT=8080
    DATABASE_PATH=/app/data/sniplink-production.db
@@ -104,14 +104,16 @@ Pastikan hal-hal berikut telah terpenuhi:
 ---
 
 ### Langkah 6: Konfigurasi Domain & Sertifikat SSL (Domains Tab)
+Periksa HTTPS di kedua domain sebelum menerbitkan tautan baru. Pertahankan `okus.me` di layanan dan basis data yang sama agar tautan dan QR lama tetap berfungsi. Pastikan nilai `VITE_APP_DOMAIN=osela.id` digunakan saat build dan saat server berjalan.
+
 1. Buka tab **"Domains"**.
 2. Klik **"+ Add Domain"**.
 3. Masukkan domain utama:
-   - **Domain**: `okus.me`
+   - **Domain**: `osela.id`
    - **Path**: `/`
    - **Port**: `8080`
 4. *(Opsional)* Tambahkan domain kedua jika ingin mendukung subdomain www:
-   - **Domain**: `www.okus.me`
+   - **Domain**: `www.osela.id`
 5. Easypanel melalui Traefik akan secara otomatis memverifikasi DNS dan menerbitkan sertifikat SSL (*Secure Sockets Layer*) gratis dari Let's Encrypt.
 6. Simpan perubahan (*Save*).
 
@@ -151,10 +153,10 @@ Lakukan pengujian cepat setelah deployment selesai:
 
 | Komponen Uji | Prosedur Uji | Kriteria Sukses |
 | :--- | :--- | :--- |
-| **Akses HTTPS** | Kunjungi `https://okus.me` di peramban. | Halaman tampil sempurna dengan gembok hijau SSL. |
-| **SPA Fallback** | Akses langsung URL rute misal `https://okus.me/analytics`. | Halaman tetap termuat tanpa galat 404 Nginx. |
+| **Akses HTTPS** | Kunjungi `https://osela.id` di peramban. | Halaman tampil sempurna dengan gembok hijau SSL. |
+| **SPA Fallback** | Akses langsung URL rute misal `https://osela.id/analytics`. | Halaman tetap termuat tanpa galat 404 Nginx. |
 | **PWA Detection** | Buka melalui smartphone (Android / iOS). | Modal instalasi PWA muncul otomatis, tata letak mobile pas. |
-| **Shortlink Generation** | Buat tautan pendek baru. | Domain yang tertera adalah `okus.me/xxxxxx`. |
+| **Shortlink Generation** | Buat tautan pendek baru. | Domain yang tertera adalah `osela.id/xxxxxx`. |
 | **QR Code Studio** | Unduh berkas SVG QR Code. | Kontras warna QR memenuhi standar WCAG AA. |
 
 ---
@@ -163,7 +165,7 @@ Lakukan pengujian cepat setelah deployment selesai:
 
 • **Kendala: Domain tidak bisa diakses / SSL Error**
   - Penyebab: Propagasi DNS A Record belum selesai atau port 80/443 di VPS terblokir firewall.
-  - Solusi: Cek DNS via `https://dnschecker.org/#A/okus.me`. Pastikan firewall VPS membuka port 80 dan 443 (`sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`).
+  - Solusi: Cek DNS via `https://dnschecker.org/#A/osela.id`. Pastikan firewall VPS membuka port 80 dan 443 (`sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`).
 
 • **Kendala: Build Gagal di Tahap Bun**
   - Penyebab: Masalah memori (*Out Of Memory*) pada VPS ber-RAM kecil.

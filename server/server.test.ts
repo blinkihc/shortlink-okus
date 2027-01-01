@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { app, createTestSession, userRepo, initDatabase, linkRepo } from './testApp';
+import { app, db, createTestSession, userRepo, initDatabase, linkRepo } from './testApp';
 
 describe('SnipLink Centralized Backend & Database Tests', () => {
   beforeEach(() => {
@@ -41,6 +41,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(body.data.shortSlug).toBe(newSlug);
+    expect(body.data.shortUrl).toBe(`https://osela.id/${newSlug}`);
     expect(body.data.originalUrl).toBe(payload.originalUrl);
 
     // Pastikan tersimpan di database SQLite
@@ -393,3 +394,18 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
   });
 });
 
+it('PRD-02 tautan dan QR lama menuju alamat yang sama di kedua domain', async () => {
+  db.run('SAVEPOINT domain_redirects');
+  try {
+    for (const host of ['okus.me', 'osela.id']) {
+      for (const path of ['/promo-kopi', '/qr/promo-kopi']) {
+        const res = await app.fetch(new Request(`https://${host}${path}`));
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Location')).toBe('https://tokopedia.com/kopikenangan/promo-senin-ceria');
+      }
+    }
+  } finally {
+    db.run('ROLLBACK TO domain_redirects');
+    db.run('RELEASE domain_redirects');
+  }
+});
