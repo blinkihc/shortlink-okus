@@ -42,10 +42,10 @@ interface LinkStoreState {
 
 const DEFAULT_QR_CONFIG: QrStudioConfig = {
   moduleStyle: 'chunky',
-  fgColor: '#0058BE',
+  fgColor: '#18191C',
   bgColor: '#FFFFFF',
-  frameType: 'scan-me',
-  frameText: 'SCAN ME!',
+  frameType: 'none',
+  frameText: '',
   hasLogo: true,
   ecLevel: 'H'
 };
