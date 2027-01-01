@@ -11,13 +11,14 @@ import { GuestLimit } from './GuestLimit';
 import { checkDestination } from './destination';
 
 interface ShortenerCardProps {
+  initialUrl?: string;
   guestFull?: boolean;
   fresh?: boolean;
   onCreated: (link: LinkItem) => void;
 }
 
-export function ShortenerCard({ onCreated, guestFull = false, fresh }: ShortenerCardProps) {
-  const [url, setUrl] = useState('');
+export function ShortenerCard({ onCreated, initialUrl = '', guestFull = false, fresh }: ShortenerCardProps) {
+  const [url, setUrl] = useState(initialUrl);
   const [isOptionsOpen, setIsOptionsOpen] = useState(false);
   const [error, setError] = useState<{ field: string; message: string; suggestion?: string }>();
   const { links, addLink, creating, loadFailed, collectionReady, initializeStore } = useLinkStore();

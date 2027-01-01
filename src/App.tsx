@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect } from 'react';
+import type { TabType } from './types';
 import { Check, AlertCircle } from 'lucide-react';
 import { Navigation } from './components/common/Navigation';
 import { clearQrMarker, readQrMarker, useLinkStore, watchLinkDeletions } from './stores/useLinkStore';
@@ -23,10 +24,42 @@ import { AdminSettingsView } from './components/admin/AdminSettingsView';
 
 
 export function App() {
-  const { phase, revision, user, mustSetPassword, initAuth, logout, openAuthModal } = useAuthStore();
+  const { phase, revision, user, mustSetPassword, initAuth, logout, openAuthModal, isAuthModalOpen } = useAuthStore();
   const initializeTheme = useThemeStore(s => s.initializeTheme);
 
   useLayoutEffect(initializeTheme, [initializeTheme]);
+
+  useLayoutEffect(() => {
+    if (phase === 'expired' && !isAuthModalOpen) {
+      document.querySelector<HTMLElement>('.session-notice .account-primary')?.focus();
+    }
+  }, [phase, isAuthModalOpen]);
+
+  // Alamat belum terkirim hanya hidup di tab ini sampai masuk ulang ke akun yang sama.
+  // Jangan menyimpan PIN, hasil, isi QR, atau panel admin.
+  const [resume, setResume] = useState<{ owner: string; tab: TabType; url: string }>();
+  useLayoutEffect(() => useAuthStore.subscribe((next, previous) => {
+    if (next.phase === 'expired' && previous.phase === 'ready' && previous.user) {
+      const tab = document.querySelector<HTMLElement>('#screen-viewport')?.dataset.screen as TabType | undefined;
+      if (tab && tab !== 'admin-settings') {
+        const url = document.querySelector<HTMLInputElement>('#destination')?.value ?? '';
+        setResume({ owner: previous.user.id, tab, url });
+      }
+    } else if (next.phase !== 'expired' && (next.phase !== 'ready' || next.mustSetPassword)) {
+      setResume(undefined);
+    }
+  }), []);
+  useLayoutEffect(() => {
+    if (!resume || phase !== 'ready') return;
+    const sameUser = user?.id === resume.owner && !mustSetPassword;
+    if (sameUser) useLinkStore.getState().setActiveTab(resume.tab);
+    // Tunggu layar baru terpasang sebelum memindahkan fokus dari tombol akun.
+    const frame = requestAnimationFrame(() => {
+      if (sameUser && resume.url) document.getElementById('destination')?.focus();
+      setResume(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [resume, phase, user, mustSetPassword]);
 
   useEffect(() => {
     void initAuth();
@@ -67,20 +100,22 @@ export function App() {
 
   if (phase !== 'ready') {
     return (
-      <main className="mx-auto max-w-md p-5 text-center dark:text-white" role="status">
+      <main className="session-notice" role="status">
         {phase === 'checking' && 'Memeriksa sesi…'}
         {phase === 'offline' && <>
           <p>Sesi belum bisa diperiksa. Periksa koneksi lalu coba lagi.</p>
-          <button className="btn-neo-surface" onClick={initAuth}>Periksa sesi</button>
+          <button className="account-primary" onClick={initAuth}>Periksa sesi</button>
         </>}
         {phase === 'logout-failed' && <>
           <p>Keluar belum terkonfirmasi. Akses di perangkat ini ditutup sementara.</p>
-          <button className="btn-neo-surface" onClick={logout}>Coba keluar lagi</button>
+          <button className="account-primary" onClick={logout}>Coba keluar lagi</button>
         </>}
         {phase === 'expired' && <>
-          <p>Sesi tidak berlaku. Silakan masuk ulang.</p>
-          <button className="btn-neo-surface" onClick={() => openAuthModal()}>Masuk ulang</button>
-          <button className="btn-neo-surface" onClick={logout}>Keluar</button>
+          <p>Sesimu sudah berakhir. Tautanmu tetap bekerja.</p>
+          <button className="account-primary" onClick={() => openAuthModal()}>
+            {resume?.tab === 'home' ? 'Masuk untuk lanjut' : 'Masuk lagi'}
+          </button>
+          <button className="account-soft" onClick={logout}>Lanjut sebagai tamu</button>
           <AuthModal />
         </>}
       </main>
@@ -88,10 +123,11 @@ export function App() {
   }
   if (mustSetPassword) return <SetPasswordModal key={revision} />;
   // Kunci baru membuang formulir, dialog, hasil, ringkasan impor dan kanvas sesi lama.
-  return <SessionScreen key={revision + '/' + (user?.id ?? 'guest') + '/' + user?.role} />;
+  return <SessionScreen initialUrl={resume && resume.owner === user?.id ? resume.url : undefined}
+    key={revision + '/' + (user?.id ?? 'guest') + '/' + user?.role} />;
 }
 
-function SessionScreen() {
+function SessionScreen({ initialUrl }: { initialUrl?: string }) {
   const { 
     links, creating,
     activeTab, 
@@ -133,7 +169,12 @@ function SessionScreen() {
   useEffect(watchLinkDeletions, []);
 
   useEffect(() => {
-    if (notice) showToast(notice);
+    if (notice) {
+      showToast(notice);
+      const destination = document.querySelector<HTMLInputElement>('#destination');
+      const target = destination?.value ? destination : document.querySelector<HTMLElement>('.account, .sign-in');
+      target?.focus({ preventScroll: true });
+    }
     void initializeStore();
   }, [initializeStore, notice, showToast]);
 
@@ -168,7 +209,7 @@ function SessionScreen() {
         <div className="screen-content">
           {activeTab === 'home' && (
             <div className={user ? "home home-member" : "home home-guest"}>
-              <ShortenerCard guestFull={!user && !!visibleResult} fresh={visibleResult?.id === createdId}
+              <ShortenerCard initialUrl={initialUrl} guestFull={!user && !!visibleResult} fresh={visibleResult?.id === createdId}
                 onCreated={link => setCreatedId(link.id)} />
               {!visibleResult && <LinkArt busy={creating} />}
               {visibleResult && <ResultCard key={visibleResult.id} link={visibleResult}
@@ -208,9 +249,12 @@ function SessionScreen() {
             </div>
           )}
 
-          {activeTab === 'admin-settings' && user?.role === 'admin' && (
+          {activeTab === 'admin-settings' && (
             <div key="admin-settings-view" className="flex flex-col gap-3.5">
-              <AdminSettingsView onBack={() => setActiveTab('profile')} />
+              <AdminSettingsView onBack={() => {
+                setActiveTab('profile');
+                requestAnimationFrame(() => (document.querySelector<HTMLElement>('.admin-link') ?? document.querySelector<HTMLElement>('.account, .sign-in'))?.focus());
+              }} />
             </div>
           )}
         </div>
@@ -218,7 +262,7 @@ function SessionScreen() {
       </main>
 
       {toastMessage && !(activeTab === 'home' && toastMessage === 'Tautan ringkas berhasil dibuat!') && (
-        <aside className="osela-toast fixed bg-snip-ink text-white border-2 border-white rounded-md shadow-neo-deep px-4 py-2.5 text-xs font-bold flex items-center gap-2 z-50">
+        <aside role="status" className="osela-toast fixed bg-snip-ink text-white border-2 border-white rounded-md shadow-neo-deep px-4 py-2.5 text-xs font-bold flex items-center gap-2 z-50">
           {toastSuccess ? (
             <Check className="w-4 h-4 text-snip-success shrink-0" strokeWidth={3} />
           ) : (

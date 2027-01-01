@@ -5,6 +5,8 @@ import { getAuthToken, useAuthStore, checkAccess, sessionGuard, onSessionChange 
 interface AdminStoreState {
   guestLinkExpiryDays: number;
   expiryStatus: 'loading' | 'ready' | 'failed';
+  categoriesStatus: 'loading' | 'ready' | 'failed';
+  framesStatus: 'loading' | 'ready' | 'failed';
   categories: CategoryItem[];
   frames: FrameAksiItem[];
   isLoading: boolean;
@@ -42,36 +44,41 @@ function isAdmin() {
 }
 
 export const useAdminStore = create<AdminStoreState>((set, get) => {
-  let settingsRequest = 0;
+  const requests = { settings: 0, categories: 0, frames: 0 };
   async function load(section: 'categories' | 'frames' | 'settings', admin = false) {
     if (admin && !isAdmin()) return;
-    const current = sessionGuard();
-    const request = section === 'settings' ? ++settingsRequest : 0;
-    if (request) set({ expiryStatus: 'loading' });
+    const sameSession = sessionGuard();
+    const request = ++requests[section];
+    const current = () => sameSession() && request === requests[section];
+    const status = section === 'settings' ? 'expiryStatus' : section === 'categories' ? 'categoriesStatus' : 'framesStatus';
+    if (section === 'settings' || (admin && get()[status] !== 'ready')) set({ [status]: 'loading' });
     if (admin) set({ isLoading: true });
+    let loaded = false;
     try {
       const res = await fetch('/api/' + (admin ? 'admin/' : '') + section, {
         credentials: 'include', headers: admin ? getAuthHeader() : {}, cache: 'no-store',
-        ...(request && { signal: AbortSignal.timeout(10000) })
+        signal: AbortSignal.timeout(10000)
       });
       if (!checkAccess(res, current) || !res.ok) return;
       const body = await res.json();
       if (!current() || !body.success) return;
       if (section === 'settings') {
         const days = body.data?.guestLinkExpiryDays;
-        if (request === settingsRequest && Number.isSafeInteger(days) && days > 0) {
-          set({ guestLinkExpiryDays: days, expiryStatus: 'ready' });
-        }
-      } else if (Array.isArray(body.data)) {
+        if (!Number.isSafeInteger(days) || days < 1) return;
+        set({ guestLinkExpiryDays: days });
+      } else {
+        if (!Array.isArray(body.data)) return;
         set({ [section]: body.data });
       }
+      loaded = true;
     } catch {
-      if (admin && current()) set({ categories: [], frames: [] });
+      // Pertahankan daftar lain dan tandai hanya bagian yang gagal.
     } finally {
-      if (request && request === settingsRequest && current() && get().expiryStatus === 'loading') {
-        set({ expiryStatus: 'failed' });
+      if (current()) {
+        if (admin || section === 'settings') set({ [status]: loaded ? 'ready' : 'failed' });
+        else set({ [status]: 'loading' }); // Data publik tidak mencakup entri admin nonaktif.
+        if (admin) set({ isLoading: false });
       }
-      if (admin && current()) set({ isLoading: false });
     }
   }
 
@@ -100,6 +107,7 @@ export const useAdminStore = create<AdminStoreState>((set, get) => {
   }
 
   return {
+    categoriesStatus: 'loading', framesStatus: 'loading',
     expiryStatus: 'loading', guestLinkExpiryDays: 5, categories: [], frames: [], isLoading: false, isSavingSettings: false,
     fetchPublicSettings: () => load('settings'),
     fetchPublicCategories: () => load('categories'),
