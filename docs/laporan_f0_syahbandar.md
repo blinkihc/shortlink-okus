@@ -1,3 +1,4 @@
+successfully downloaded text file (SHA: f090181df1ff895a1d82c85dbf827b6b80131cf3)
 # Laporan F0 — Syahbandar
 
 1 Januari 2027, lingkungan produksi (server C, Easypanel `o8qil6`). Semua pemeriksaan bersifat **baca saja**: tidak ada perubahan DNS, panel, server, maupun data. Tidak ada data pribadi pengguna yang dibuka.
@@ -34,7 +35,7 @@ Catatan konfigurasi: zona osela.id memakai SSL Full, Always Use HTTPS mati (peng
 
 Temuan, urut dari paling penting:
 
-1. **CORS memantulkan asal apa pun dengan kredensial.** Permintaan `Origin: https://jahat.example` dijawab 204 dengan `access-control-allow-origin: https://jahat.example` dan `access-control-allow-credentials: true`. Artinya situs mana pun boleh memanggil API dan membaca jawabannya memakai sesi pengunjung bila peramban mengirim cookie. Perbaikan di kode: batasi ke `https://osela.id` plus alamat pengembangan.
+1. **CORS memantulkan asal apa pun dengan kredensial.** Permintaan `Origin: https://jahat.example` dijawab 204 dengan `access-control-allow-origin: https://jahat.example` dan `access-control-allow-credentials: [redacted] Artinya situs mana pun boleh memanggil API dan membaca jawabannya memakai sesi pengunjung bila peramban mengirim cookie. Perbaikan di kode: batasi ke `https://osela.id` plus alamat pengembangan.
 2. **Tidak ada header keamanan.** HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy tidak dikirim. HSTS dan CSP bisa dipasang di Cloudflare tanpa mengubah kode; sisanya di aplikasi.
 3. **TLS lama masih diizinkan.** Zona menerima TLS 1.0/1.1. Saran: naikkan minimum ke TLS 1.2. Belum diubah karena perlu izin.
 4. **Pesan galat masuk tidak membocorkan email.** Surel tak dikenal dan sandi salah menghasilkan pesan sama: "Kombinasi surel atau kata sandi salah". `/api/auth/me` tanpa sesi menjawab `user: null`.
@@ -80,3 +81,51 @@ Usulan tiket untuk Juru Bangun: (a) batasi CORS, (b) tambah header keamanan di a
 3. Atribut dan masa berlaku cookie sesi, serta cara pencabutan sesi.
 4. Pengambilan dan uji pulih salinan basis data (butuh jalan masuk ke server C).
 5. Image Docker asli yang berjalan (alat Docker tidak tersedia di komputer OpenBot).
+
+## 7. Akses baca alternatif (2 Januari 2027)
+
+Jalur yang dipakai: panel Easypanel, service `sniplink-okus`, tombol Console. Shell di dalam wadah `/bin/sh`, pengguna `uid=1000(bun)`, bukan root. Panel Storage, Mounts: volume `sniplink_data` ke `/app/data`. Semua perintah hanya membaca (`ls`, `stat`, `df`, dan `pragma` lewat `bun:sqlite` dengan `readonly:true`). Tidak ada berkas yang disalin keluar, tidak ada baris data yang dibaca, tidak ada perubahan pada produksi.
+
+Dua koreksi terhadap laporan 1 Januari: Console panel hari ini tersambung normal, kendala "WebSocket tertutup" tidak terulang; dan shell wadah tidak punya bash maupun `sqlite3`, jadi hitungan memakai `bun:sqlite` yang sudah ada di image.
+
+### F0-01 izin berkas salinan (produksi)
+
+| Periksa | Hasil |
+|---|---|
+| Pengguna dalam wadah | `uid=1000(bun)`, bukan root |
+| Berkas data | `/app/data/sniplink-production.db`, 155.648 bita, mode `644`, `bun:bun` |
+| Berkas pendamping | `-wal` 4.120.932 bita dan `-shm` 32.768 bita, mode `644`, tulisan terakhir 1 Jan 16.05 UTC |
+| Folder volume | `/app/data`, mode `777` (drwxrwxrwx), `bun:bun` |
+| `pragma integrity_check` | `ok` |
+| `pragma journal_mode` | `wal` |
+| `pragma page_count` / `freelist_count` | 38 / 0 |
+| Disk | 68,8 GB, terpakai 19,9 GB, sisa 46,0 GB |
+| Cadangan volume | Tab Storage: "There are no volume backups at the moment", belum ada satu pun |
+| Sisa berkas lama | `sniplink.db` beserta `-wal` dan `-shm` dari 9–10 September masih ada di folder yang sama |
+
+Temuan: folder volume 777 dan berkas 644. Di dalam wadah hanya ada pengguna `bun`, jadi paparannya terbatas, tetapi mengetatkan ke 750/600 tetap layak. Berkas basis data September juga calon pembersihan. Keduanya perubahan, jadi menunggu izin.
+
+### F0-07 inventaris agregat tautan lama (produksi)
+
+| Ukuran | Nilai |
+|---|---|
+| Total tautan | 2 |
+| Dibuat sebelum rilis 1 Januari 2027 | 2, seluruhnya |
+| Masih aktif | 2 |
+| Milik akun, bukan tamu | 2 |
+| Memakai PIN | 0 |
+| Dibuat paling awal dan paling akhir | 10 Sep 2026 14.21 UTC dan 17 Okt 2026 08.53 UTC |
+| Akun, kejadian analitik, kategori, frame aksi | 5, 170, 4, 4 |
+
+Karena keduanya lahir sebelum rilis, himpunan "tautan lama" lengkap pada N=2. Tidak ada slug, tujuan, PIN, atau baris pengguna yang dibuka. Slug dan tujuan hanya bisa diuji dengan izin pemilik.
+
+### F0-06 bukti pemantauan
+
+Rutin "Pantau Osela dan pengalihan okus.me" tercatat aktif, jeda 30 menit, zona Asia/Jakarta, jadwal berikutnya 00.30 WIB, jalankan terakhir 2 Januari 00.00 WIB berstatus `succeeded`. Rutin hanya menulis bila ada butir gagal, jadi tidak adanya pesan berarti keenam butir lulus.
+
+### Yang masih dibutuhkan dari pemilik
+
+1. Izin menguji satu dari dua tautan lama sampai tujuan. Laporan hanya kode jawaban dan jumlah lompatan, bukan tujuan atau slug.
+2. Izin membuat cadangan volume dari panel, lalu menyalinnya keluar server untuk uji pulih. Belum ada cadangan sama sekali.
+3. Izin mengetatkan izin berkas (folder 750, berkas 600) dan membersihkan basis data September.
+4. SSH root tidak lagi diperlukan untuk dua butir F0 ini. Bila nanti ada perintah host yang tidak bisa lewat Console, saya minta jalur sempit, bukan root penuh.
