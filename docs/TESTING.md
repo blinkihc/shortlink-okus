@@ -3,6 +3,8 @@
 **D4 · Draf 1 Januari 2027 · Juru Jaga.**  
 Acuan [PRD](PRD.md), [alur](UX_FLOWS.md), [desain D2](DESIGN_SYSTEM.md), [urutan tugas](TUGAS.md), dan D3 ([arsitektur](ARCHITECTURE.md), [data](DATABASE.md), [API](API.md), [keamanan](SECURITY.md)) pada commit `9ecb815`. Dokumen ini hanya rencana. **Status hasil: BELUM DIUJI.** Belum ada kode, tes, email, migrasi, biaya, atau perubahan produksi yang dijalankan untuk D4.
 
+**Status pelaksanaan 1 Januari 2027.** F0 sudah diverifikasi independen pada `1235375`: F0-01–F0-06 terbukti, F0-07 dan F0-08 **TAHAN**, jadi F0 belum lulus dan F1 belum dimulai. Rincian dan bukti di [laporan_f0_juru_jaga.md](laporan_f0_juru_jaga.md). Matriks di bawah tetap menjadi rencana; status per baris dicatat di laporan.
+
 Ketentuan PRD mengikat. Jalur, nama kolom, angka batas, urutan prioritas, dan kontrak baru dari D3 masih **usulan, BELUM DIPUTUSKAN** sampai disetujui sebelum implementasi. Bila keputusan berbeda, matriks diperbarui sebelum dijalankan; jangan menguji angka usulan sebagai janji produk.
 
 ## Temuan D3 yang memengaruhi pengujian
