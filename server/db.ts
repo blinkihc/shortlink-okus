@@ -40,6 +40,8 @@ export interface UserRecord {
   email: string;
   password_hash: string | null;
   auth_version: number;
+  account_status: 'active' | 'inactive' | 'unknown';
+  legacy_login: 0 | 1;
   name: string;
   avatar_url: string | null;
   role: 'admin' | 'user';
@@ -71,6 +73,39 @@ export interface FrameAksiRecord {
   created_at: string;
 }
 
+const statusColumn = "account_status TEXT NOT NULL DEFAULT 'unknown' CHECK(account_status IN ('unknown','active','inactive'))";
+const legacyColumn = "legacy_login INTEGER NOT NULL DEFAULT 0 CHECK(legacy_login=0 OR (legacy_login=1 AND account_status='unknown'))";
+
+const migrateAccounts = db.transaction(() => {
+  const info = db.query<{ name: string; type: string; pk: number; notnull: number }, []>('PRAGMA table_info(users)').all();
+  const columns = new Map(info.map(column => [column.name, column]));
+  const required = ['id','email','password_hash','name','avatar_url','role','auth_provider','google_id','created_at','updated_at'];
+  const version = columns.get('auth_version');
+  if (required.some(key => !columns.has(key)) || columns.get('id')?.pk !== 1 ||
+      (version && (version.type !== 'INTEGER' || version.notnull !== 1))) {
+    throw new Error('Skema pengguna tidak cocok.');
+  }
+  if (!columns.has('account_status') && !columns.has('legacy_login')) {
+    if (!columns.has('auth_version')) {
+      db.run('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0');
+    }
+    db.run('ALTER TABLE users ADD COLUMN ' + statusColumn);
+    db.run('ALTER TABLE users ADD COLUMN ' + legacyColumn);
+    const total = db.query<{ n: number }, []>('SELECT count(*) AS n FROM users').get()!.n;
+    if (db.run('UPDATE users SET legacy_login=1').changes !== total ||
+        db.query("SELECT 1 FROM users WHERE legacy_login<>1 OR account_status<>'unknown' LIMIT 1").get()) {
+      throw new Error('Pemetaan akun lama tidak lengkap.');
+    }
+  } else {
+    // Kedua deklarasi beserta CHECK adalah penanda migrasi, bukan nama kolom saja.
+    const schema = db.query<{sql: string}, []>("SELECT sql FROM sqlite_schema WHERE name='users'").get();
+    if (!columns.has('auth_version') || !columns.has('account_status') || !columns.has('legacy_login') ||
+        !schema?.sql.includes(statusColumn) || !schema.sql.includes(legacyColumn)) {
+      throw new Error('Skema status akun tidak cocok.');
+    }
+  }
+});
+
 export function initDatabase() {
   // 1. Skema Tabel Pengguna (users)
   db.run(`
@@ -88,10 +123,7 @@ export function initDatabase() {
     );
   `);
 
-  // Versi nol mempertahankan akun lama sampai pencabutan pertama.
-  if (!db.query("SELECT 1 FROM pragma_table_info('users') WHERE name='auth_version'").get()) {
-    db.run('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0');
-  }
+  migrateAccounts.immediate();
   db.run(`CREATE TABLE IF NOT EXISTS revoked_sessions (
     fingerprint TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
   )`);
@@ -103,6 +135,14 @@ export function initDatabase() {
     proof_hash TEXT NOT NULL,
     expires_at INTEGER NOT NULL
   )`);
+
+  db.run(`CREATE TRIGGER IF NOT EXISTS revoke_identity_change
+    AFTER UPDATE OF email, auth_provider, google_id ON users
+    WHEN NEW.email IS NOT OLD.email OR NEW.auth_provider IS NOT OLD.auth_provider OR NEW.google_id IS NOT OLD.google_id
+    BEGIN
+      UPDATE users SET auth_version=OLD.auth_version+1 WHERE id=OLD.id;
+      DELETE FROM admin_activations WHERE user_id=OLD.id;
+    END`);
 
   // 2. Skema Tabel Tautan (links)
   db.run(`
@@ -381,7 +421,25 @@ function seedInitialLinks() {
   }
 }
 
+export function canSignIn(user: UserRecord) {
+  return !!user.password_hash && (user.role === 'user' || user.role === 'admin') &&
+    Number.isSafeInteger(user.auth_version) && user.auth_version >= 0 &&
+    ((user.account_status === 'active' && user.legacy_login === 0) ||
+     (user.account_status === 'unknown' && user.legacy_login === 1));
+}
+
+export function canActivate(user: UserRecord) {
+  return user.role === 'admin' && user.auth_provider === 'local' && user.google_id === null &&
+    user.account_status === 'unknown' && user.auth_version === 0 && !user.password_hash;
+}
+
 export const userRepo = {
+  register: db.transaction((email: string, passwordHash: string, name: string): UserRecord => {
+    const { id } = userRepo.create({ email, passwordHash, name });
+    db.run("UPDATE users SET account_status='active' WHERE id=?", [id]);
+    return userRepo.findById(id)!;
+  }),
+
   create: (data: {
     email: string;
     passwordHash?: string | null;
@@ -428,7 +486,7 @@ export const userRepo = {
     return (db.query('SELECT * FROM users WHERE google_id = ?').get(googleId) as UserRecord) || null;
   },
 
-  getAllUsers: (): Omit<UserRecord, 'password_hash' | 'auth_version'>[] => {
+  getAllUsers: (): Omit<UserRecord, 'password_hash' | 'auth_version' | 'account_status' | 'legacy_login'>[] => {
     return db.query('SELECT id, email, name, avatar_url, role, auth_provider, google_id, created_at, updated_at FROM users ORDER BY created_at DESC').all() as any[];
   },
 
@@ -446,12 +504,17 @@ export const userRepo = {
 
   setPassword: db.transaction((user: UserRecord, passwordHash: string, fingerprint: string, activationId?: string): boolean => {
     if (userRepo.revoked(fingerprint)) return false;
-    if (!user.password_hash && (!activationId || user.role !== 'admin' ||
-        userRepo.activation(user.id)?.activation_id !== activationId)) return false;
+    const current = userRepo.findById(user.id);
+    if (!current || current.role !== user.role || current.auth_version !== user.auth_version ||
+        current.password_hash !== user.password_hash) return false;
+    if (activationId ? !canActivate(current) || userRepo.activation(user.id)?.activation_id !== activationId
+                     : !canSignIn(current)) return false;
     const result = db.run(
-      `UPDATE users SET password_hash = ?, updated_at = ?, auth_version = auth_version + 1
+      `UPDATE users SET password_hash = ?, updated_at = ?, auth_version = auth_version + 1,
+       account_status = ?, legacy_login = ?
        WHERE id = ? AND password_hash IS ? AND auth_version = ? AND role = ?`,
-      [passwordHash, new Date().toISOString(), user.id, user.password_hash, user.auth_version, user.role]
+      [passwordHash, new Date().toISOString(), activationId ? 'active' : current.account_status,
+        activationId ? 0 : current.legacy_login, user.id, user.password_hash, user.auth_version, user.role]
     );
     if (result.changes) db.run('DELETE FROM admin_activations WHERE user_id = ?', [user.id]);
     return result.changes > 0;
@@ -467,6 +530,8 @@ const activeGuest = `guest_token = ? AND user_id IS NULL AND is_claimed = 0
 
 function linkFilter(scope: LinkScope) {
   if (scope?.userId && !scope.guestToken) {
+    const user = userRepo.findById(scope.userId);
+    if (!user || !canSignIn(user)) throw new Error('Akses tautan ditolak.');
     const sql = scope.isAdmin === true
       ? "EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin' AND length(password_hash) > 0)"
       : 'user_id = ?';
@@ -480,9 +545,9 @@ function linkFilter(scope: LinkScope) {
 
 function requireAnalyticsScope(userId: string, isAdmin: boolean) {
   const user = userId && userRepo.findById(userId);
-  if (user && isAdmin === false && user.role === 'user' && user.password_hash) return;
-  if (user && isAdmin === true && user.role === 'admin' && user.password_hash) return;
-  throw new Error('Akses statistik ditolak.');
+  if (!user || !canSignIn(user) || isAdmin !== (user.role === 'admin')) {
+    throw new Error('Akses statistik ditolak.');
+  }
 }
 
 export const linkRepo = {
@@ -527,7 +592,8 @@ export const linkRepo = {
   },
 
   claimGuestLinks: (guestToken: string, userId: string): number => {
-    if (!guestToken?.trim() || !userId) return 0;
+    const user = userId && userRepo.findById(userId);
+    if (!guestToken?.trim() || !user || !canSignIn(user)) return 0;
     const res = db.run(`
       UPDATE links
       SET user_id = ?, guest_token = NULL, expires_at = NULL, is_claimed = 1, updated_at = ?
@@ -559,6 +625,10 @@ export const linkRepo = {
   }, domain: string): LinkItem => {
     const now = new Date().toISOString();
     if (!!data.userId === !!data.guestToken?.trim()) throw new Error('Identitas sesi diperlukan.');
+    if (data.userId) {
+      const user = userRepo.findById(data.userId);
+      if (!user || !canSignIn(user)) throw new Error('Akses tautan ditolak.');
+    }
     const id = `link-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const qrConfigStr = data.qrConfig ? JSON.stringify(data.qrConfig) : null;
 

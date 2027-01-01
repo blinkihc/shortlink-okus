@@ -7,6 +7,7 @@ import { sign, verify } from 'hono/jwt';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { existsSync, readFileSync } from 'node:fs';
 import { 
+  db, canSignIn, canActivate,
   initDatabase, 
   linkRepo, 
   userRepo, 
@@ -65,20 +66,34 @@ app.use('/api/*', cors({
 const sessionLifetime = 60 * 60 * 24 * 30;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-async function issueSession(c: Context, user: UserRecord, verification: 'pending' | 'verified',
-  exp = nowSeconds() + sessionLifetime, activationId?: string) {
+type SessionOptions = {
+  exp?: number;
+  activationId?: string;
+  guestToken?: string;
+};
+
+async function issueSession(c: Context, user: UserRecord, options: SessionOptions) {
+  const { exp = nowSeconds() + sessionLifetime, activationId, guestToken } = options;
+  const verification = activationId === undefined ? 'verified' : 'pending';
   const token = await sign({
     id: user.id, email: user.email, role: user.role, name: user.name,
     exp, jti: crypto.randomUUID(), verification, auth_version: user.auth_version, aud: origin, activationId
   }, JWT_SECRET);
-  const current = userRepo.findById(user.id);
-  if (!current || current.auth_version !== user.auth_version || current.role !== user.role) {
-    throw new Error('Sesi berubah.');
-  }
-  const maxAge = exp - nowSeconds();
-  if (maxAge <= 0) throw new Error('Sesi berakhir.');
+  // Setelah penandatanganan asinkron, periksa ulang sebelum menerbitkan sesi atau klaim.
+  const accepted = db.transaction(() => {
+    const current = userRepo.findById(user.id);
+    if (!current || current.auth_version !== user.auth_version || current.role !== user.role ||
+        current.password_hash !== user.password_hash || current.email !== user.email || exp <= nowSeconds()) return false;
+    if (verification === 'pending') {
+      return canActivate(current) && !!activationId && userRepo.activation(user.id)?.activation_id === activationId;
+    }
+    if (!canSignIn(current)) return false;
+    if (guestToken) linkRepo.claimGuestLinks(guestToken, user.id);
+    return true;
+  }).immediate();
+  if (!accepted) return null;
   setCookie(c, COOKIE_NAME, token, {
-    httpOnly: true, secure: url.protocol === 'https:', sameSite: 'Lax', path: '/', maxAge
+    httpOnly: true, secure: url.protocol === 'https:', sameSite: 'Lax', path: '/', maxAge: exp - nowSeconds()
   });
   return token;
 }
@@ -101,10 +116,11 @@ async function signedSession(c: Context) {
   }
 }
 
-async function readSession(c: Context) {
+type Signed = Awaited<ReturnType<typeof signedSession>>;
+
+function readSession(signed: Signed) {
   try {
-    const signed = await signedSession(c);
-    if (!signed || userRepo.revoked(signed.fingerprint)) return null;
+    if (!signed || signed.exp <= nowSeconds() || userRepo.revoked(signed.fingerprint)) return null;
     const { payload } = signed;
     const user = userRepo.findById(signed.id);
     if (!user || (user.role === 'admin' && payload.role !== 'admin')) return null;
@@ -117,22 +133,22 @@ async function readSession(c: Context) {
   }
 }
 
-async function accountSession(c: Context) {
-  const session = await readSession(c);
+function accountSession(signed: Signed) {
+  const session = readSession(signed);
   if (!session) return null;
   const { user, payload, exp, fingerprint } = session;
   if (typeof payload.jti === 'string' && payload.jti) {
-    if (payload.verification === 'pending' && user.role === 'admin' && !user.password_hash &&
+    if (payload.verification === 'pending' && canActivate(user) &&
         typeof payload.activationId === 'string' && userRepo.activation(user.id)?.activation_id === payload.activationId) {
       return { user, exp, fingerprint, proof: 'pending' as const, activationId: payload.activationId };
     }
-    if (payload.verification === 'verified' && user.password_hash) {
+    if (payload.verification === 'verified' && canSignIn(user)) {
       return { user, exp, fingerprint, proof: 'verified' as const };
     }
   }
   // Format lama hanya berlaku untuk member yang tetap berperan sebagai member.
   if (payload.jti === undefined && payload.verification === undefined &&
-      payload.role === 'user' && user.role === 'user' && user.password_hash) {
+      payload.role === 'user' && user.role === 'user' && canSignIn(user)) {
     return { user, exp, fingerprint, proof: 'legacy-member' as const };
   }
   return null;
@@ -230,20 +246,9 @@ app.post('/api/auth/register', async (c) => {
     }
 
     const passwordHash = await Bun.password.hash(password, { algorithm: 'argon2id' });
-    const user = userRepo.create({
-      email,
-      passwordHash,
-      name,
-      role: 'user',
-      authProvider: 'local'
-    });
-
-    // Klaim otomatis tautan tamu jika ada
-    if (guestToken) {
-      linkRepo.claimGuestLinks(guestToken, user.id);
-    }
-
-    const token = await issueSession(c, user, 'verified');
+    const user = userRepo.register(email, passwordHash, name);
+    const token = await issueSession(c, user, { guestToken });
+    if (!token) return invalidLogin(c);
 
     return c.json({
       success: true,
@@ -263,6 +268,10 @@ app.post('/api/auth/register', async (c) => {
   }
 });
 
+function invalidLogin(c: Context) {
+  return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
+}
+
 // 2b. Masuk Akun (Login)
 app.post('/api/auth/login', async (c) => {
   try {
@@ -276,30 +285,25 @@ app.post('/api/auth/login', async (c) => {
     }
 
     const user = userRepo.findByEmail(email);
-    if (!user) {
-      return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
-    }
+    if (!user || (!canSignIn(user) && !canActivate(user))) return invalidLogin(c);
 
     const isUnsetPassword = !user.password_hash;
     if (!isUnsetPassword && !password) {
       return c.json({ success: false, message: 'Kata sandi wajib diisi.' }, 400);
     }
-    const activation = isUnsetPassword && user.role === 'admin' && user.auth_version === 0
+    const activation = canActivate(user)
       ? userRepo.activation(user.id) : null;
     const hash = user.password_hash || activation?.proof_hash;
     if (!hash || !password || !await Bun.password.verify(password, hash)) {
-      return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
+      return invalidLogin(c);
     }
-    const current = userRepo.findById(user.id);
-    if (!current || current.auth_version !== user.auth_version || current.password_hash !== user.password_hash ||
-        current.role !== user.role || (activation && userRepo.activation(user.id)?.activation_id !== activation.activation_id)) {
-      return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
-    }
-    if (guestToken && !isUnsetPassword) linkRepo.claimGuestLinks(guestToken, user.id);
-
     const token = activation
-      ? await issueSession(c, user, 'pending', Math.min(activation.expires_at, nowSeconds() + sessionLifetime), activation.activation_id)
-      : await issueSession(c, user, 'verified');
+      ? await issueSession(c, user, {
+          exp: Math.min(activation.expires_at, nowSeconds() + sessionLifetime),
+          activationId: activation.activation_id
+        })
+      : await issueSession(c, user, { guestToken });
+    if (!token) return invalidLogin(c);
 
     return c.json({
       success: true,
@@ -334,7 +338,7 @@ app.get('/api/auth/me', async (c) => {
   if (getCookie(c, COOKIE_NAME) === undefined && c.req.header('Authorization') === undefined) {
     return c.json({ success: false, user: null });
   }
-  const user = (await accountSession(c))?.user;
+  const user = accountSession(await signedSession(c))?.user;
   if (!user) {
     return c.json({ success: false, user: null, message: 'Silakan masuk ulang.' }, 401);
   }
@@ -371,7 +375,7 @@ app.post('/api/auth/logout', async (c) => {
 // 2f. Buat / Perbarui Kata Sandi Pengguna (Set Password)
 app.post('/api/auth/set-password', async (c) => {
   try {
-    const session = await accountSession(c);
+    const session = accountSession(await signedSession(c));
     if (!session) return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
     const { user, activationId, exp } = session;
 
@@ -388,9 +392,10 @@ app.post('/api/auth/set-password', async (c) => {
       return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
     }
 
-    let token: string;
+    let token: string | null;
     try {
-      token = await issueSession(c, { ...user, auth_version: user.auth_version + 1 }, 'verified', exp);
+      token = await issueSession(c, { ...user, password_hash: passwordHash, auth_version: user.auth_version + 1 }, { exp });
+      if (!token) throw new Error('Sesi berubah.');
     } catch {
       return c.json({ success: false, message: 'Kata sandi tersimpan. Silakan masuk ulang.' }, 401);
     }
@@ -415,14 +420,30 @@ app.post('/api/auth/set-password', async (c) => {
   }
 });
 
+type Session = ReturnType<typeof accountSession>;
+type PrivateHandler = (c: Context, session: Session, body: Record<string, any>) => Response;
+
+// Selesaikan I/O sebelum transaksi. Tidak ada await antara pemeriksaan dan mutasi.
+function privateRoute(handler: PrivateHandler, json = false) {
+  return async (c: Context) => {
+    const signed = await signedSession(c);
+    let body = {};
+    if (json) {
+      try { body = await c.req.json(); }
+      catch { return c.json({ success: false, message: 'Permintaan tidak valid.' }, 400); }
+    }
+    const run = db.transaction(() => handler(c, accountSession(signed), body));
+    return c.req.method === 'GET' ? run() : run.immediate();
+  };
+}
+
 // 2f. Klaim Tautan Tamu Manual
-app.post('/api/links/claim', async (c) => {
-  const user = (await accountSession(c))?.user;
+app.post('/api/links/claim', privateRoute((c, session, body) => {
+  const user = session?.user;
   if (!user?.password_hash) {
     return c.json({ success: false, message: 'Harap masuk terlebih dahulu untuk mengklaim tautan.' }, 401);
   }
 
-  const body = await c.req.json();
   const guestToken = typeof body.guestToken === 'string' ? body.guestToken.trim() : undefined;
   if (!guestToken) {
     return c.json({ success: false, message: 'Token tamu tidak ditemukan.' }, 400);
@@ -430,16 +451,15 @@ app.post('/api/links/claim', async (c) => {
 
   const claimedCount = linkRepo.claimGuestLinks(guestToken, user.id);
   return c.json({ success: true, claimedCount, message: `${claimedCount} tautan berhasil diklaim ke akun Anda.` });
-});
+}, true));
 
 // ==========================================
 // 3. ENDPOINTS TAUTAN (/api/links)
 // ==========================================
 
 // Gunakan sesi akun lebih dahulu. Kredensial gagal tidak boleh turun menjadi tamu.
-async function linkScope(c: Context): Promise<LinkScope | null> {
+function linkScope(c: Context, session: Session): LinkScope | null {
   c.header('Cache-Control', 'private, no-store');
-  const session = await accountSession(c);
   if (session) {
     if (session.proof === 'pending') return null;
     return { userId: session.user.id, isAdmin: session.user.role === 'admin' };
@@ -453,20 +473,19 @@ function denyLinks(c: Context) {
   return c.json({ success: false, message: 'Identitas sesi diperlukan.' }, 401);
 }
 
-app.get('/api/links', async (c) => {
-  const scope = await linkScope(c);
+app.get('/api/links', privateRoute((c, session) => {
+  const scope = linkScope(c, session);
   if (!scope) return denyLinks(c);
   linkRepo.cleanupExpiredGuestLinks();
   const links = linkRepo.getAll(DOMAIN, scope);
   return c.json({ success: true, count: links.length, data: links });
-});
+}));
 
 // 3b. Membuat Tautan Baru (Aturan 1 Tautan Tamu & 5 Hari Kadaluwarsa)
-app.post('/api/links', async (c) => {
+app.post('/api/links', privateRoute((c, session, body) => {
   try {
-    const scope = await linkScope(c);
+    const scope = linkScope(c, session);
     if (!scope) return denyLinks(c);
-    const body = await c.req.json();
 
     if (!body.originalUrl || !body.originalUrl.startsWith('http')) {
       return c.json({ success: false, message: 'URL tidak valid. Harus diawali http:// atau https://' }, 400);
@@ -519,31 +538,31 @@ app.post('/api/links', async (c) => {
   } catch {
     return c.json({ success: false, message: 'Gagal menyimpan tautan ke basis data.' }, 500);
   }
-});
+}, true));
 
 // 3c. Hapus Tautan (Proteksi Kepemilikan)
-app.delete('/api/links/:id', async (c) => {
-  const id = c.req.param('id');
-  const scope = await linkScope(c);
+app.delete('/api/links/:id', privateRoute((c, session) => {
+  const id = c.req.param('id')!;
+  const scope = linkScope(c, session);
   if (!scope) return denyLinks(c);
   const deleted = linkRepo.delete(id, scope);
   if (!deleted) {
     return c.json({ success: false, message: 'Tautan tidak ditemukan atau Anda tidak memiliki izin.' }, 404);
   }
   return c.json({ success: true, message: 'Tautan berhasil dihapus.' });
-});
+}));
 
 // 3d. Sematkan / Lepas Sematan Tautan (Toggle Pin)
-app.patch('/api/links/:id/pin', async (c) => {
-  const id = c.req.param('id');
-  const scope = await linkScope(c);
+app.patch('/api/links/:id/pin', privateRoute((c, session) => {
+  const id = c.req.param('id')!;
+  const scope = linkScope(c, session);
   if (!scope) return denyLinks(c);
   const updated = linkRepo.togglePin(id, DOMAIN, scope);
   if (!updated) {
     return c.json({ success: false, message: 'Tautan tidak ditemukan atau Anda tidak memiliki izin.' }, 404);
   }
   return c.json({ success: true, data: updated });
-});
+}));
 
 // ==========================================
 // 4. ENDPOINTS ANALITIK (/api/analytics & /api/events)
@@ -554,26 +573,26 @@ function denyStats(c: Context) {
 }
 
 // 4a. Ringkasan Analitik (Terproteksi untuk pengguna terdaftar / admin)
-app.get('/api/analytics', async (c) => {
-  const scope = await linkScope(c);
+app.get('/api/analytics', privateRoute((c, session) => {
+  const scope = linkScope(c, session);
   if (!scope?.userId) return denyStats(c);
 
   const summary = linkRepo.getAnalyticsSummary(scope.userId, scope.isAdmin);
   return c.json({ success: true, data: summary });
-});
+}));
 
 // 4b. Mengambil Daftar Event Analitik Riil
-app.get('/api/events', async (c) => {
-  const scope = await linkScope(c);
+app.get('/api/events', privateRoute((c, session) => {
+  const scope = linkScope(c, session);
   if (!scope?.userId) return denyStats(c);
 
   const events = linkRepo.getEvents(scope.userId, scope.isAdmin);
   return c.json({ success: true, count: events.length, data: events });
-});
+}));
 
 // 4c. Reset Analitik
-app.post('/api/analytics/reset', async (c) => {
-  const scope = await linkScope(c);
+app.post('/api/analytics/reset', privateRoute((c, session) => {
+  const scope = linkScope(c, session);
   if (!scope?.userId) return denyStats(c);
   try {
     linkRepo.resetAnalytics(scope.userId, scope.isAdmin);
@@ -581,22 +600,22 @@ app.post('/api/analytics/reset', async (c) => {
     return c.json({ success: false, message: 'Statistik gagal direset.' }, 500);
   }
   return c.json({ success: true, message: 'Data analitik berhasil dibersihkan ke 0.' });
-});
+}));
 
 // ==========================================
 // 5. ENDPOINTS MASTER DATA & ADMIN SETTINGS
 // ==========================================
 
-async function requireAdmin(c: Context): Promise<{ user: UserRecord } | { errorResponse: Response }> {
-  const session = await accountSession(c);
-  const user = session?.user;
-  if (!user || session.proof === 'pending') {
-    return { errorResponse: c.json({ success: false, message: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.' }, 401) };
-  }
-  if (user.role !== 'admin') {
-    return { errorResponse: c.json({ success: false, message: 'Akses ditolak. Fitur ini memerlukan hak akses Administrator VIP.' }, 403) };
-  }
-  return { user };
+function adminRoute(handler: PrivateHandler, json = false) {
+  return privateRoute((c, session, body) => {
+    if (!session || session.proof === 'pending') {
+      return c.json({ success: false, message: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.' }, 401);
+    }
+    if (session.user.role !== 'admin') {
+      return c.json({ success: false, message: 'Akses ditolak. Fitur ini memerlukan hak akses Administrator VIP.' }, 403);
+    }
+    return handler(c, session, body);
+  }, json);
 }
 
 // 5a. Pengaturan Publik (Public Settings)
@@ -623,12 +642,8 @@ app.get('/api/frames', (c) => {
 });
 
 // 5d. [ADMIN] Perbarui Pengaturan Aplikasi
-app.patch('/api/admin/settings', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
+app.patch('/api/admin/settings', adminRoute((c, _session, body) => {
   try {
-    const body = await c.req.json();
     if (body.guestLinkExpiryDays !== undefined) {
       const days = Math.max(1, parseInt(body.guestLinkExpiryDays, 10) || 5);
       settingsRepo.set('guest_link_expiry_days', String(days));
@@ -645,24 +660,17 @@ app.patch('/api/admin/settings', async (c) => {
   } catch (err: any) {
     return c.json({ success: false, message: err.message || 'Gagal memperbarui pengaturan.' }, 500);
   }
-});
+}, true));
 
 // 5e. [ADMIN] Ambil Semua Kategori (Termasuk Non-Aktif)
-app.get('/api/admin/categories', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
+app.get('/api/admin/categories', adminRoute((c) => {
   const categories = categoryRepo.getAll(false);
   return c.json({ success: true, data: categories });
-});
+}));
 
 // 5f. [ADMIN] Tambah Kategori Baru
-app.post('/api/admin/categories', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
+app.post('/api/admin/categories', adminRoute((c, _session, body) => {
   try {
-    const body = await c.req.json();
     const nama = String(body.nama || '').trim();
     if (!nama) {
       return c.json({ success: false, message: 'Nama kategori wajib diisi.' }, 400);
@@ -678,21 +686,17 @@ app.post('/api/admin/categories', async (c) => {
   } catch (err: any) {
     return c.json({ success: false, message: err.message || 'Gagal menambahkan kategori.' }, 500);
   }
-});
+}, true));
 
 // 5g. [ADMIN] Perbarui Kategori (Nama / Status Aktif)
-app.patch('/api/admin/categories/:id', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
-  const id = c.req.param('id');
+app.patch('/api/admin/categories/:id', adminRoute((c, _session, body) => {
+  const id = c.req.param('id')!;
   const existing = categoryRepo.getById(id);
   if (!existing) {
     return c.json({ success: false, message: 'Kategori tidak ditemukan.' }, 404);
   }
 
   try {
-    const body = await c.req.json();
     const updated = categoryRepo.update(id, {
       nama: body.nama !== undefined ? String(body.nama).trim() : undefined,
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined
@@ -701,14 +705,11 @@ app.patch('/api/admin/categories/:id', async (c) => {
   } catch (err: any) {
     return c.json({ success: false, message: err.message || 'Gagal memperbarui kategori.' }, 500);
   }
-});
+}, true));
 
 // 5h. [ADMIN] Hapus Kategori
-app.delete('/api/admin/categories/:id', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
-  const id = c.req.param('id');
+app.delete('/api/admin/categories/:id', adminRoute((c) => {
+  const id = c.req.param('id')!;
   const existing = categoryRepo.getById(id);
   if (!existing) {
     return c.json({ success: false, message: 'Kategori tidak ditemukan.' }, 404);
@@ -719,24 +720,17 @@ app.delete('/api/admin/categories/:id', async (c) => {
     return c.json({ success: false, message: 'Gagal menghapus kategori.' }, 500);
   }
   return c.json({ success: true, message: 'Kategori berhasil dihapus.' });
-});
+}));
 
 // 5i. [ADMIN] Ambil Semua Frame Aksi (Termasuk Non-Aktif)
-app.get('/api/admin/frames', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
+app.get('/api/admin/frames', adminRoute((c) => {
   const frames = frameRepo.getAll(false);
   return c.json({ success: true, data: frames });
-});
+}));
 
 // 5j. [ADMIN] Tambah Frame Aksi Baru
-app.post('/api/admin/frames', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
+app.post('/api/admin/frames', adminRoute((c, _session, body) => {
   try {
-    const body = await c.req.json();
     const nama = String(body.nama || '').trim();
     const teksCta = String(body.teksCta || '').trim();
     let kode = String(body.kode || '').trim();
@@ -759,21 +753,17 @@ app.post('/api/admin/frames', async (c) => {
   } catch (err: any) {
     return c.json({ success: false, message: err.message || 'Gagal menambahkan frame aksi.' }, 500);
   }
-});
+}, true));
 
 // 5k. [ADMIN] Perbarui Frame Aksi
-app.patch('/api/admin/frames/:id', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
-  const id = c.req.param('id');
+app.patch('/api/admin/frames/:id', adminRoute((c, _session, body) => {
+  const id = c.req.param('id')!;
   const existing = frameRepo.getById(id);
   if (!existing) {
     return c.json({ success: false, message: 'Frame aksi tidak ditemukan.' }, 404);
   }
 
   try {
-    const body = await c.req.json();
     const updated = frameRepo.update(id, {
       nama: body.nama !== undefined ? String(body.nama).trim() : undefined,
       teksCta: body.teksCta !== undefined ? String(body.teksCta).trim() : undefined,
@@ -784,14 +774,11 @@ app.patch('/api/admin/frames/:id', async (c) => {
   } catch (err: any) {
     return c.json({ success: false, message: err.message || 'Gagal memperbarui frame aksi.' }, 500);
   }
-});
+}, true));
 
 // 5l. [ADMIN] Hapus Frame Aksi
-app.delete('/api/admin/frames/:id', async (c) => {
-  const auth = await requireAdmin(c);
-  if ('errorResponse' in auth) return auth.errorResponse;
-
-  const id = c.req.param('id');
+app.delete('/api/admin/frames/:id', adminRoute((c) => {
+  const id = c.req.param('id')!;
   const existing = frameRepo.getById(id);
   if (!existing) {
     return c.json({ success: false, message: 'Frame aksi tidak ditemukan.' }, 404);
@@ -802,7 +789,7 @@ app.delete('/api/admin/frames/:id', async (c) => {
     return c.json({ success: false, message: 'Gagal menghapus frame aksi.' }, 500);
   }
   return c.json({ success: true, message: 'Frame aksi berhasil dihapus.' });
-});
+}));
 
 // ==========================================
 // 6. ENDPOINTS PENGALIHAN PUBLIK (REDIRECTION)

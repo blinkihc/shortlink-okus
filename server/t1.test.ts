@@ -34,7 +34,8 @@ beforeAll(async () => {
   db.run('DELETE FROM links');
   const passwordHash = await Bun.password.hash(password);
   for (const name of ['a', 'b', 'admin']) {
-    userRepo.create({ ...credentials(name), passwordHash, role: name === 'admin' ? 'admin' : 'user' });
+    const { id } = userRepo.create({ ...credentials(name), passwordHash, role: name === 'admin' ? 'admin' : 'user' });
+    db.run("UPDATE users SET account_status='active' WHERE id=?", [id]);
     const login = await call('none', '/api/auth/login', 'POST', credentials(name));
     expect(login.status).toBe(200);
     actors[name] = { Cookie: login.cookie! };

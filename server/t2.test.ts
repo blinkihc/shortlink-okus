@@ -182,7 +182,7 @@ const login = '/api/auth/login';
 const email = () => userRepo.findById(users.admin)!.email;
 
 async function twoSessions() {
-  db.run('UPDATE users SET password_hash = NULL WHERE id = ?', [users.admin]);
+  db.run("UPDATE users SET password_hash = NULL, account_status='unknown' WHERE id = ?", [users.admin]);
   const proof = await prepareActivation(users.admin);
   const now = Date.now;
   const time = now();

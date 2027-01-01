@@ -23,6 +23,7 @@ export async function createTestSession(role: 'user' | 'admin', activated = true
   const user = userRepo.create({
     email, name: 'Akun Uji', role, passwordHash: activated ? passwordHash : null
   });
+  if (activated) db.run("UPDATE users SET account_status='active' WHERE id=?", [user.id]);
   const password = activated ? testPassword : await prepareActivation(user.id);
   const login = await app.fetch(new Request('https://qa.invalid/api/auth/login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
