@@ -1,0 +1,53 @@
+#screen-viewport:is([data-screen=profile],[data-screen=admin-settings]) .screen-content { padding-top: 0; }
+#profile-dashboard-view { font-size: 17px; line-height: 24px; }
+.profile-field, .settings-heading {
+  position: relative; padding-block: 24px; background: var(--field);
+  box-shadow: 0 0 0 100vmax var(--field); clip-path: inset(0 -100vmax);
+}
+.profile-field { padding-right: 150px; min-height: 292px; overflow-wrap: anywhere; }
+.profile-field h1, .settings-heading h1 { font-weight: 700; font-size: 32px; letter-spacing: -.03em; line-height: 36px; }
+.profile-person { margin-block: 12px; }
+.profile-person h2 { font-weight: 700; font-size: 22px; line-height: 28px; letter-spacing: -.015em; }
+.profile-person p:last-child, .profile-count { color: var(--field-muted); font-size: 15px; line-height: 20px; }
+.profile-count p + p { margin-top: 6px; }
+.profile-ring {
+  position: absolute; display: grid; place-items: center; right: -79px; bottom: -38px;
+  width: 230px; aspect-ratio: 1; color: var(--action); font-size: 32px; font-weight: 700;
+}
+.profile-ring svg:first-child { position: absolute; width: 100%; }
+.profile-ring svg + svg { width: 32%; height: 32%; }
+.profile-settings { display: grid; gap: 24px; padding-top: 20px; }
+.profile-menu button {
+  width: 100%; display: grid; grid-template-columns: 24px 1fr 24px; align-items: center;
+  min-height: 56px; gap: 14px; text-align: left; padding: 16px 0; font-weight: 600;
+  color: var(--ink); transition: transform 120ms; border-radius: 0;
+}
+.profile-menu button + button { border-top: 1px solid var(--line); }
+.profile-menu button:hover { background: var(--soft); }
+.profile-menu button:active { transform: scale(.97); }
+.profile-menu small { display: block; font-size: 15px; font-weight: 400; line-height: 20px; color: var(--muted); }
+.profile-settings .theme-picker { padding: 8px 0; }
+.profile-settings .sign-out { margin-top: 16px; }
+#profile-dashboard-view footer { margin-top: 28px; font-size: 13px; color: var(--muted); }
+@media (min-width: 900px) {
+  .profile-field { padding: 40px 420px 44px 0; min-height: 342px; }
+  .profile-field h1, .settings-heading h1 { font-size: 44px; line-height: 48px; }
+  .profile-ring { width: 380px; bottom: -90px; right: 24px; font-size: 72px; }
+  .profile-person { margin-block: 20px; }
+  .profile-settings { grid-template-columns: minmax(0,1fr) 384px; gap: 80px; padding-top: 36px; }
+}
+@media (max-width:389px), (max-width:899px) and (max-height:760px) {
+  .profile-field { padding: 8px 0 16px; min-height: 0; }
+  .profile-person { min-height: 76px; padding-right: 90px; margin-block: 8px; }
+  .profile-ring { width: 80px; top: 50px; right: 0; font-size: 22px; }
+  .profile-settings { padding-top: 8px; gap: 8px; }
+  .profile-menu button { padding-block: 8px; gap: 12px; }
+}
+@media (max-width:359px) and (max-height:640px) {
+  .profile-menu small, .profile-count { font-size: 13px; line-height: 16px; }
+  .profile-menu button { gap: 8px; padding-block: 6px; }
+}
+@media (min-width:390px) and (max-width:899px) and (min-height:761px) {
+  .profile-field { margin-right: -20px; padding-right: 180px; overflow: clip; }
+  .profile-ring { right: -59px; }
+}

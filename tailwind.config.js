@@ -9,14 +9,14 @@ export default {
     extend: {
       colors: {
         snip: {
-          primary: '#0058BE',
-          accent: '#FEA619',
+          primary: '#1C1A14',
+          accent: '#FFD84A',
           danger: '#D6393D',
           success: '#10B981',
-          ink: '#131B2E',
+          ink: '#1C1A14',
           surface: '#FFFFFF',
-          bg: '#F4F6FD',
-          muted: '#E2E7FF',
+          bg: '#F7F7F5',
+          muted: '#EFEDE4',
           // Neo-Pop Dark Mode Tokens
           dark: {
             bg: '#0B132B',
@@ -29,10 +29,10 @@ export default {
         }
       },
       boxShadow: {
-        'neo-low': '2px 2px 0px #131B2E',
-        'neo': '4px 4px 0px #131B2E',
-        'neo-deep': '6px 6px 0px #131B2E',
-        'neo-press': '1px 1px 0px #131B2E',
+        'neo-low': '2px 2px 0px #1C1A14',
+        'neo': '4px 4px 0px #1C1A14',
+        'neo-deep': '6px 6px 0px #1C1A14',
+        'neo-press': '1px 1px 0px #1C1A14',
         'neo-dark': '4px 4px 0px #030712',
         'neo-dark-low': '2px 2px 0px #030712',
       },
@@ -48,7 +48,7 @@ export default {
         '2xl': '36px',
       },
       fontFamily: {
-        sans: ['"Plus Jakarta Sans"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        sans: ['"Familjen Grotesk"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
       }
     },
   },

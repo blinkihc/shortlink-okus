@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { APP_CONFIG } from '../../config/appConfig';
 import { ProfileDashboard } from './ProfileDashboard';
 
 describe('ProfileDashboard Component & Traveler Profile Blueprint Test', () => {
@@ -33,4 +35,9 @@ describe('ProfileDashboard Component & Traveler Profile Blueprint Test', () => {
     expect(pwaTriggered).toBe(true);
     expect(tourTriggered).toBe(true);
   });
+});
+
+it('PRD-03 Profil dan contoh tautan memakai domain Osela', () => {
+  expect(renderToStaticMarkup(<ProfileDashboard />)).toContain('osela.id');
+  expect(APP_CONFIG.formatShortUrl('agenda')).toBe('https://osela.id/agenda');
 });

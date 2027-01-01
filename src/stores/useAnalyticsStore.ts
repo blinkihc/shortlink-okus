@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { ClickEvent } from '../types';
-import { getDb } from '../db/indexedDb';
+import { getAuthToken, checkAccess, onSessionChange, sessionGuard } from './useAuthStore';
 import { useLinkStore } from './useLinkStore';
 
 export interface DayMetric {
@@ -29,6 +29,7 @@ export interface OsMetric {
 interface AnalyticsStoreState {
   events: ClickEvent[];
   isLoading: boolean;
+  status: 'idle' | 'ready' | 'failed';
 
   // Actions
   initializeAnalytics: () => Promise<void>;
@@ -59,41 +60,25 @@ export const INITIAL_EVENTS: ClickEvent[] = [];
 export const useAnalyticsStore = create<AnalyticsStoreState>((set, get) => ({
   events: [],
   isLoading: false,
+  status: 'idle',
 
   initializeAnalytics: async () => {
-    // 1. Ambil data analitik riil dari backend API terpusat jika tersedia
+    if (get().isLoading) return;
+    const current = sessionGuard();
+    set({ isLoading: true });
     try {
-      const res = await fetch('/api/events');
-      if (res.ok) {
-        const body = await res.json();
-        if (body.success && Array.isArray(body.data)) {
-          set({ events: body.data });
-          // Sinkronisasi ke IndexedDB lokal untuk caching offline
-          if (typeof window !== 'undefined' && 'indexedDB' in window) {
-            try {
-              const db = getDb();
-              await db.events.clear();
-              if (body.data.length > 0) {
-                await db.events.bulkAdd(body.data);
-              }
-            } catch {}
-          }
-          return;
-        }
-      }
+      const token = getAuthToken();
+      const res = await fetch('/api/events', {
+        cache: 'no-store', signal: AbortSignal.timeout(10000), headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!checkAccess(res, current)) return;
+      const body = res.ok ? await res.json() : null;
+      if (!body?.success || !Array.isArray(body.data)) throw new Error();
+      if (current()) set({ events: body.data, status: 'ready' });
     } catch {
-      // API tidak terjangkau (offline / dev mode lokal)
-    }
-
-    // 2. Fallback: baca dari IndexedDB lokal
-    try {
-      if (typeof window !== 'undefined' && 'indexedDB' in window) {
-        const db = getDb();
-        const stored = await db.events.toArray();
-        set({ events: stored || [] });
-      }
-    } catch (err) {
-      console.warn('Gagal membaca event dari IndexedDB:', err);
+      if (current()) set({ status: 'failed' });
+    } finally {
+      if (current()) set({ isLoading: false });
     }
   },
 
@@ -109,16 +94,6 @@ export const useAnalyticsStore = create<AnalyticsStoreState>((set, get) => ({
 
     const updated = [...get().events, newEvent];
     set({ events: updated });
-
-    // Sinkronisasi ke IndexedDB Dexie
-    try {
-      if (typeof window !== 'undefined' && 'indexedDB' in window) {
-        const db = getDb();
-        await db.events.add(newEvent);
-      }
-    } catch (e) {
-      console.error('Gagal mencatat event ke Dexie:', e);
-    }
 
     // Sinkronisasi ke link clicks/scans di useLinkStore
     const linkStore = useLinkStore.getState();
@@ -141,49 +116,33 @@ export const useAnalyticsStore = create<AnalyticsStoreState>((set, get) => ({
 
   clearEvents: async () => {
     set({ events: [] });
-    try {
-      if (typeof window !== 'undefined' && 'indexedDB' in window) {
-        await getDb().events.clear();
-      }
-    } catch (e) {
-      console.error('Gagal membersihkan tabel events:', e);
-    }
   },
 
   getDailyStats: (daysCount = 7): DayMetric[] => {
     const events = get().events;
     const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
     const result: DayMetric[] = [];
-    const today = new Date();
+    // Hari WIB berganti pada 17.00 UTC, terlepas dari zona waktu perangkat.
+    const hourMs = 60 * 60 * 1000;
+    const dayMs = 24 * hourMs;
+    const wibDay = (timeMs: number) => Math.floor((timeMs + 7 * hourMs) / dayMs);
+    const firstDay = wibDay(Date.now()) - daysCount + 1;
 
-    for (let i = daysCount - 1; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const date = String(d.getDate()).padStart(2, '0');
-      const dateKey = `${year}-${month}-${date}`;
-      const dayLabel = dayNames[d.getDay()];
-
-      let dayClicks = 0;
-      let dayScans = 0;
-
-      for (const ev of events) {
-        if (ev.timestamp.startsWith(dateKey)) {
-          if (ev.isQrScan) {
-            dayScans++;
-          } else {
-            dayClicks++;
-          }
-        }
-      }
-
+    for (let i = 0; i < daysCount; i++) {
+      const date = new Date((firstDay + i) * dayMs);
       result.push({
-        day: dayLabel,
-        dateStr: dateKey,
-        clicks: dayClicks,
-        scans: dayScans,
+        day: dayNames[date.getUTCDay()],
+        dateStr: date.toISOString().slice(0, 10),
+        clicks: 0,
+        scans: 0,
       });
+    }
+
+    for (const ev of events) {
+      const day = result[wibDay(Date.parse(ev.timestamp)) - firstDay];
+      if (!day) continue;
+      if (ev.isQrScan) day.scans++;
+      else day.clicks++;
     }
 
     return result;
@@ -270,3 +229,5 @@ export const useAnalyticsStore = create<AnalyticsStoreState>((set, get) => ({
     };
   },
 }));
+
+onSessionChange(() => useAnalyticsStore.setState(useAnalyticsStore.getInitialState()));

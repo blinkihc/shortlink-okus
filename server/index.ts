@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { serveStatic } from 'hono/bun';
@@ -13,6 +13,7 @@ import {
   categoryRepo, 
   frameRepo, 
   DB_PATH, 
+  type LinkScope,
   type UserRecord 
 } from './db';
 
@@ -22,11 +23,11 @@ linkRepo.cleanupExpiredGuestLinks();
 
 const app = new Hono();
 const PORT = Number(process.env.PORT) || 8080;
-const DOMAIN = process.env.VITE_APP_DOMAIN || 'okus.me';
+const DOMAIN = process.env.VITE_APP_DOMAIN || 'osela.id';
 const JWT_SECRET = process.env.JWT_SECRET || 'okus-secret-key-super-secure-neo-pop-2026';
 const COOKIE_NAME = 'auth_token';
 
-app.use('*', logger());
+app.use('*', logger(line => console.log(line.replace(/\?\S*/g, ''))));
 app.use('/api/*', cors({
   origin: (origin) => origin || '*',
   credentials: true,
@@ -34,24 +35,58 @@ app.use('/api/*', cors({
   allowHeaders: ['Content-Type', 'Authorization', 'x-guest-token']
 }));
 
-async function getSessionUser(c: any): Promise<UserRecord | null> {
+const sessionLifetime = 60 * 60 * 24 * 30;
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+async function issueSession(c: Context, user: UserRecord, verification: 'pending' | 'verified',
+  exp = nowSeconds() + sessionLifetime) {
+  const token = await sign({
+    id: user.id, email: user.email, role: user.role, name: user.name,
+    exp, jti: crypto.randomUUID(), verification
+  }, JWT_SECRET);
+  const maxAge = exp - nowSeconds();
+  if (maxAge <= 0) throw new Error('Sesi berakhir.');
+  setCookie(c, COOKIE_NAME, token, {
+    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'Lax', path: '/', maxAge
+  });
+  return token;
+}
+
+async function readSession(c: Context) {
   try {
     let token = getCookie(c, COOKIE_NAME);
-    if (!token) {
-      const authHeader = c.req.header('Authorization') || c.req.header('authorization');
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.substring(7);
-      }
+    if (token === undefined) {
+      const header = c.req.header('Authorization');
+      if (header?.startsWith('Bearer ')) token = header.slice(7);
     }
     if (!token) return null;
-
     const payload = await verify(token, JWT_SECRET, 'HS256');
-    if (!payload || !payload.id) return null;
-
-    return userRepo.findById(String(payload.id));
+    if (typeof payload.id !== 'string' || typeof payload.exp !== 'number') return null;
+    const user = userRepo.findById(payload.id);
+    return user ? { user, payload, exp: payload.exp } : null;
   } catch {
     return null;
   }
+}
+
+async function accountSession(c: Context) {
+  const session = await readSession(c);
+  if (!session) return null;
+  const { user, payload, exp } = session;
+  if (typeof payload.jti === 'string' && payload.jti) {
+    if (payload.verification === 'pending' && !user.password_hash) {
+      return { user, exp, proof: 'pending' as const };
+    }
+    if (payload.verification === 'verified' && user.password_hash) {
+      return { user, exp, proof: 'verified' as const };
+    }
+  }
+  // Format lama hanya berlaku untuk member yang tetap berperan sebagai member.
+  if (payload.jti === undefined && payload.verification === undefined &&
+      payload.role === 'user' && user.role === 'user' && user.password_hash) {
+    return { user, exp, proof: 'legacy-member' as const };
+  }
+  return null;
 }
 
 function parseOs(ua: string | undefined): 'Android' | 'iOS' | 'Desktop' {
@@ -128,7 +163,7 @@ app.post('/api/auth/register', async (c) => {
     const email = (body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const name = (body.name || '').trim();
-    const guestToken = body.guestToken ? String(body.guestToken).trim() : undefined;
+    const guestToken = typeof body.guestToken === 'string' ? body.guestToken.trim() : undefined;
 
     if (!email || !email.includes('@')) {
       return c.json({ success: false, message: 'Alamat surel (email) tidak valid.' }, 400);
@@ -159,16 +194,7 @@ app.post('/api/auth/register', async (c) => {
       linkRepo.claimGuestLinks(guestToken, user.id);
     }
 
-    const exp = Math.floor(Date.now() / 1000) + (60 * 60 * 24 * 30); // 30 hari
-    const token = await sign({ id: user.id, email: user.email, role: user.role, name: user.name, exp }, JWT_SECRET);
-
-    setCookie(c, COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30
-    });
+    const token = await issueSession(c, user, 'verified');
 
     return c.json({
       success: true,
@@ -183,8 +209,8 @@ app.post('/api/auth/register', async (c) => {
       },
       token
     }, 201);
-  } catch (err: any) {
-    return c.json({ success: false, message: err.message || 'Gagal mendaftar akun baru.' }, 500);
+  } catch {
+    return c.json({ success: false, message: 'Gagal mendaftar akun baru.' }, 500);
   }
 });
 
@@ -194,7 +220,7 @@ app.post('/api/auth/login', async (c) => {
     const body = await c.req.json();
     const email = (body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const guestToken = body.guestToken ? String(body.guestToken).trim() : undefined;
+    const guestToken = typeof body.guestToken === 'string' ? body.guestToken.trim() : undefined;
 
     if (!email) {
       return c.json({ success: false, message: 'Alamat surel wajib diisi.' }, 400);
@@ -206,7 +232,8 @@ app.post('/api/auth/login', async (c) => {
     }
 
     // Periksa apakah akun belum memiliki kata sandi (misalnya admin inisialisasi awal)
-    const isUnsetPassword = user.password_hash === null || user.password_hash === '';
+    const passwordHash = user.password_hash;
+    const isUnsetPassword = !passwordHash;
     if (isUnsetPassword) {
       // Jika akun belum bersandi, hanya izinkan jika kata sandi dikosongkan untuk aktivasi
       if (password && password.trim() !== '') {
@@ -216,7 +243,7 @@ app.post('/api/auth/login', async (c) => {
       if (!password) {
         return c.json({ success: false, message: 'Kata sandi wajib diisi.' }, 400);
       }
-      const isMatch = await Bun.password.verify(password, user.password_hash);
+      const isMatch = await Bun.password.verify(password, passwordHash);
       if (!isMatch) {
         return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
       }
@@ -227,16 +254,7 @@ app.post('/api/auth/login', async (c) => {
       linkRepo.claimGuestLinks(guestToken, user.id);
     }
 
-    const exp = Math.floor(Date.now() / 1000) + (60 * 60 * 24 * 30);
-    const token = await sign({ id: user.id, email: user.email, role: user.role, name: user.name, exp }, JWT_SECRET);
-
-    setCookie(c, COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30
-    });
+    const token = await issueSession(c, user, isUnsetPassword ? 'pending' : 'verified');
 
     return c.json({
       success: true,
@@ -252,8 +270,8 @@ app.post('/api/auth/login', async (c) => {
       },
       token
     }, 200);
-  } catch (err: any) {
-    return c.json({ success: false, message: err.message || 'Gagal masuk ke akun.' }, 500);
+  } catch {
+    return c.json({ success: false, message: 'Gagal masuk ke akun.' }, 500);
   }
 });
 
@@ -268,9 +286,12 @@ app.post('/api/auth/google', async (c) => {
 
 // 2d. Ambil Sesi Pengguna Aktif (Get Current User)
 app.get('/api/auth/me', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
+  if (getCookie(c, COOKIE_NAME) === undefined && c.req.header('Authorization') === undefined) {
     return c.json({ success: false, user: null });
+  }
+  const user = (await accountSession(c))?.user;
+  if (!user) {
+    return c.json({ success: false, user: null, message: 'Silakan masuk ulang.' }, 401);
   }
 
   const isUnsetPassword = user.password_hash === null || user.password_hash === '';
@@ -299,10 +320,9 @@ app.post('/api/auth/logout', (c) => {
 // 2f. Buat / Perbarui Kata Sandi Pengguna (Set Password)
 app.post('/api/auth/set-password', async (c) => {
   try {
-    const user = await getSessionUser(c);
-    if (!user) {
-      return c.json({ success: false, message: 'Sesi autentikasi tidak valid atau telah berakhir.' }, 401);
-    }
+    const session = await accountSession(c);
+    if (!session) return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
+    const { user, proof, exp } = session;
 
     const body = await c.req.json();
     const newPassword = String(body.password || '');
@@ -312,14 +332,23 @@ app.post('/api/auth/set-password', async (c) => {
     }
 
     const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'argon2id' });
-    const updated = userRepo.setPassword(user.id, passwordHash);
+    // Bandingkan sandi saat dibaca dan saat ditulis agar aktivasi hanya bisa menang sekali.
+    if (exp <= nowSeconds() || !userRepo.setPassword(user.id, passwordHash, user.password_hash)) {
+      return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
+    }
 
-    if (!updated) {
-      return c.json({ success: false, message: 'Gagal memperbarui kata sandi pengguna.' }, 500);
+    let token: string | undefined;
+    if (proof === 'pending') {
+      try {
+        token = await issueSession(c, user, 'verified', exp);
+      } catch {
+        return c.json({ success: false, message: 'Kata sandi tersimpan. Silakan masuk ulang.' }, 401);
+      }
     }
 
     return c.json({
       success: true,
+      token,
       message: 'Kata sandi baru berhasil disimpan.',
       user: {
         id: user.id,
@@ -332,20 +361,20 @@ app.post('/api/auth/set-password', async (c) => {
         mustSetPassword: false
       }
     });
-  } catch (err: any) {
-    return c.json({ success: false, message: err.message || 'Gagal menyimpan kata sandi.' }, 500);
+  } catch {
+    return c.json({ success: false, message: 'Gagal menyimpan kata sandi.' }, 500);
   }
 });
 
 // 2f. Klaim Tautan Tamu Manual
 app.post('/api/links/claim', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
+  const user = (await accountSession(c))?.user;
+  if (!user?.password_hash) {
     return c.json({ success: false, message: 'Harap masuk terlebih dahulu untuk mengklaim tautan.' }, 401);
   }
 
   const body = await c.req.json();
-  const guestToken = String(body.guestToken || '').trim();
+  const guestToken = typeof body.guestToken === 'string' ? body.guestToken.trim() : undefined;
   if (!guestToken) {
     return c.json({ success: false, message: 'Token tamu tidak ditemukan.' }, 400);
   }
@@ -358,33 +387,36 @@ app.post('/api/links/claim', async (c) => {
 // 3. ENDPOINTS TAUTAN (/api/links)
 // ==========================================
 
-// 3a. Mengambil Daftar Tautan (Terisolasi per pengguna / filter tamu)
-app.get('/api/links', async (c) => {
-  linkRepo.cleanupExpiredGuestLinks();
-  const user = await getSessionUser(c);
-  const guestToken = c.req.header('x-guest-token') || c.req.query('guestToken');
-
-  let links;
-  if (user) {
-    if (user.role === 'admin') {
-      links = linkRepo.getAll(DOMAIN, { isAdmin: true });
-    } else {
-      links = linkRepo.getAll(DOMAIN, { userId: user.id });
-    }
-  } else if (guestToken) {
-    links = linkRepo.getAll(DOMAIN, { guestToken });
-  } else {
-    // Mode unauthenticated umum (cth: load pertama kali atau smoke test)
-    links = linkRepo.getAll(DOMAIN);
+// Gunakan sesi akun lebih dahulu. Kredensial gagal tidak boleh turun menjadi tamu.
+async function linkScope(c: Context): Promise<LinkScope | null> {
+  c.header('Cache-Control', 'private, no-store');
+  const session = await accountSession(c);
+  if (session) {
+    if (session.proof === 'pending') return null;
+    return { userId: session.user.id, isAdmin: session.user.role === 'admin' };
   }
+  if (getCookie(c, COOKIE_NAME) !== undefined || c.req.header('Authorization') !== undefined) return null;
+  const guestToken = c.req.header('x-guest-token')?.trim();
+  return guestToken ? { guestToken } : null;
+}
 
+function denyLinks(c: Context) {
+  return c.json({ success: false, message: 'Identitas sesi diperlukan.' }, 401);
+}
+
+app.get('/api/links', async (c) => {
+  const scope = await linkScope(c);
+  if (!scope) return denyLinks(c);
+  linkRepo.cleanupExpiredGuestLinks();
+  const links = linkRepo.getAll(DOMAIN, scope);
   return c.json({ success: true, count: links.length, data: links });
 });
 
 // 3b. Membuat Tautan Baru (Aturan 1 Tautan Tamu & 5 Hari Kadaluwarsa)
 app.post('/api/links', async (c) => {
   try {
-    const user = await getSessionUser(c);
+    const scope = await linkScope(c);
+    if (!scope) return denyLinks(c);
     const body = await c.req.json();
 
     if (!body.originalUrl || !body.originalUrl.startsWith('http')) {
@@ -402,24 +434,13 @@ app.post('/api/links', async (c) => {
       return c.json({ success: false, message: `Slug '${slug}' sudah digunakan. Silakan pilih slug lain.` }, 409);
     }
 
-    let userId: string | undefined = undefined;
-    let guestToken: string | undefined = undefined;
-    let expiresAt: string | undefined = undefined;
-
-    if (user) {
-      // Pengguna terdaftar: tautan permanen tanpa batas waktu
-      userId = user.id;
-      expiresAt = undefined;
-    } else {
+    const { userId, guestToken } = scope;
+    let expiresAt: string | undefined;
+    if (guestToken) {
       const expiryDaysStr = settingsRepo.get('guest_link_expiry_days', '5');
       const expiryDays = Math.max(1, parseInt(expiryDaysStr, 10) || 5);
 
       // Pengguna tamu: batasi maksimal 1 tautan aktif dan kadaluwarsa dinamis
-      guestToken = c.req.header('x-guest-token') || body.guestToken;
-      if (!guestToken) {
-        guestToken = `gst-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-      }
-
       const activeCount = linkRepo.countGuestActiveLinks(guestToken);
       if (activeCount >= 1) {
         return c.json({
@@ -445,17 +466,18 @@ app.post('/api/links', async (c) => {
       expiresAt
     }, DOMAIN);
 
-    return c.json({ success: true, data: created, guestToken }, 201);
-  } catch (err: any) {
-    return c.json({ success: false, message: err.message || 'Gagal menyimpan tautan ke basis data.' }, 500);
+    return c.json({ success: true, data: created }, 201);
+  } catch {
+    return c.json({ success: false, message: 'Gagal menyimpan tautan ke basis data.' }, 500);
   }
 });
 
 // 3c. Hapus Tautan (Proteksi Kepemilikan)
 app.delete('/api/links/:id', async (c) => {
   const id = c.req.param('id');
-  const user = await getSessionUser(c);
-  const deleted = linkRepo.delete(id, user ? user.id : undefined, user?.role === 'admin');
+  const scope = await linkScope(c);
+  if (!scope) return denyLinks(c);
+  const deleted = linkRepo.delete(id, scope);
   if (!deleted) {
     return c.json({ success: false, message: 'Tautan tidak ditemukan atau Anda tidak memiliki izin.' }, 404);
   }
@@ -465,8 +487,9 @@ app.delete('/api/links/:id', async (c) => {
 // 3d. Sematkan / Lepas Sematan Tautan (Toggle Pin)
 app.patch('/api/links/:id/pin', async (c) => {
   const id = c.req.param('id');
-  const user = await getSessionUser(c);
-  const updated = linkRepo.togglePin(id, DOMAIN, user ? user.id : undefined, user?.role === 'admin');
+  const scope = await linkScope(c);
+  if (!scope) return denyLinks(c);
+  const updated = linkRepo.togglePin(id, DOMAIN, scope);
   if (!updated) {
     return c.json({ success: false, message: 'Tautan tidak ditemukan atau Anda tidak memiliki izin.' }, 404);
   }
@@ -477,41 +500,37 @@ app.patch('/api/links/:id/pin', async (c) => {
 // 4. ENDPOINTS ANALITIK (/api/analytics & /api/events)
 // ==========================================
 
+function denyStats(c: Context) {
+  return c.json({ success: false, locked: true, message: 'Silakan masuk ulang untuk mengakses statistik.' }, 401);
+}
+
 // 4a. Ringkasan Analitik (Terproteksi untuk pengguna terdaftar / admin)
 app.get('/api/analytics', async (c) => {
-  const user = await getSessionUser(c);
-  // Jika unauthenticated dan bukan environment testing, kunci analitik
-  if (!user && process.env.NODE_ENV !== 'test' && !c.req.header('x-allow-test')) {
-    return c.json({
-      success: false,
-      locked: true,
-      message: 'Statistik riil hanya dapat diakses oleh pengguna terdaftar. Silakan masuk atau daftar akun gratis.'
-    }, 401);
-  }
+  const scope = await linkScope(c);
+  if (!scope?.userId) return denyStats(c);
 
-  const summary = linkRepo.getAnalyticsSummary(user ? user.id : undefined, user?.role === 'admin');
+  const summary = linkRepo.getAnalyticsSummary(scope.userId, scope.isAdmin);
   return c.json({ success: true, data: summary });
 });
 
 // 4b. Mengambil Daftar Event Analitik Riil
 app.get('/api/events', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user && process.env.NODE_ENV !== 'test' && !c.req.header('x-allow-test')) {
-    return c.json({
-      success: false,
-      locked: true,
-      message: 'Log event analitik hanya dapat diakses oleh pengguna terdaftar.'
-    }, 401);
-  }
+  const scope = await linkScope(c);
+  if (!scope?.userId) return denyStats(c);
 
-  const events = linkRepo.getEvents(user ? user.id : undefined, user?.role === 'admin');
+  const events = linkRepo.getEvents(scope.userId, scope.isAdmin);
   return c.json({ success: true, count: events.length, data: events });
 });
 
 // 4c. Reset Analitik
 app.post('/api/analytics/reset', async (c) => {
-  const user = await getSessionUser(c);
-  linkRepo.resetAnalytics(user ? user.id : undefined, user?.role === 'admin');
+  const scope = await linkScope(c);
+  if (!scope?.userId) return denyStats(c);
+  try {
+    linkRepo.resetAnalytics(scope.userId, scope.isAdmin);
+  } catch {
+    return c.json({ success: false, message: 'Statistik gagal direset.' }, 500);
+  }
   return c.json({ success: true, message: 'Data analitik berhasil dibersihkan ke 0.' });
 });
 
@@ -519,9 +538,10 @@ app.post('/api/analytics/reset', async (c) => {
 // 5. ENDPOINTS MASTER DATA & ADMIN SETTINGS
 // ==========================================
 
-async function requireAdmin(c: any): Promise<{ user: UserRecord } | { errorResponse: Response }> {
-  const user = await getSessionUser(c);
-  if (!user) {
+async function requireAdmin(c: Context): Promise<{ user: UserRecord } | { errorResponse: Response }> {
+  const session = await accountSession(c);
+  const user = session?.user;
+  if (!user || session.proof === 'pending') {
     return { errorResponse: c.json({ success: false, message: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.' }, 401) };
   }
   if (user.role !== 'admin') {
@@ -742,15 +762,15 @@ app.delete('/api/admin/frames/:id', async (c) => {
 // 5a. Verifikasi PIN via Form POST
 app.post('/:slug/verify', async (c) => {
   const slug = c.req.param('slug');
-  const link = linkRepo.getBySlug(slug, DOMAIN);
+  const body = await c.req.parseBody();
+  const inputPin = typeof body.pin === 'string' ? body.pin.trim() : undefined;
+  c.header('Cache-Control', 'private, no-store');
+  const link = linkRepo.getBySlug(slug, DOMAIN, inputPin);
   if (!link || !link.isActive) {
     return c.html('<h1>404 — Tautan Tidak Ditemukan atau Telah Kadaluwarsa</h1>', 404);
   }
 
-  const body = await c.req.parseBody();
-  const inputPin = String(body.pin || '').trim();
-
-  if (link.pinCode && inputPin !== link.pinCode) {
+  if (!link.originalUrl) {
     return c.html(renderPinPage(slug, link.shortUrl, 'PIN yang Anda masukkan salah. Coba lagi.'), 401);
   }
 
@@ -774,7 +794,7 @@ app.get('/qr/:slug', (c) => {
   const ref = c.req.header('referer');
   linkRepo.recordScan(link.id, parseReferrer(ref), parseOs(ua));
 
-  if (link.pinCode) {
+  if (!link.originalUrl) {
     return c.html(renderPinPage(slug, link.shortUrl));
   }
 
@@ -800,7 +820,7 @@ app.get('/:slug', (c, next) => {
     return c.html('<h1>403 — Tautan Ini Telah Dinonaktifkan</h1>', 403);
   }
 
-  if (link.pinCode) {
+  if (!link.originalUrl) {
     return c.html(renderPinPage(slug, link.shortUrl));
   }
 
@@ -814,6 +834,9 @@ app.get('/:slug', (c, next) => {
 // 6. Penyajian Berkas Frontend Statis (Production Static Files & SPA Fallback)
 if (existsSync('./dist')) {
   app.use('/assets/*', serveStatic({ root: './dist' }));
+  for (const file of ["familjen-grotesk.woff2", "osela-logo-arang.svg", "osela-logo-kunyit.svg"]) {
+    app.use(`/${file}`, serveStatic({ path: `./dist/${file}` }));
+  }
   app.use('/favicon.svg', serveStatic({ path: './dist/favicon.svg' }));
   app.use('/manifest.json', serveStatic({ path: './dist/manifest.json' }));
   app.use('/sw.js', serveStatic({ path: './dist/sw.js' }));

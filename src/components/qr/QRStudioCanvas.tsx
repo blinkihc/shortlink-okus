@@ -1,280 +1,132 @@
-import { useEffect, useRef, useState } from 'react';
-import { Download, FileCode, Camera, Check, Link as LinkIcon } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, QrCode, ScanLine } from 'lucide-react';
 import { useLinkStore } from '../../stores/useLinkStore';
 import { useAdminStore } from '../../stores/useAdminStore';
-import { renderQRToCanvas, downloadCanvasAsPng, generateQRSvgString, downloadSvgString } from '../../utils/qrGenerator';
+import { downloadQR, generateQRSvgString, makePng } from '../../utils/qrGenerator';
 import { calculateContrastAgainstWhite } from '../../utils/contrastChecker';
-import { APP_CONFIG } from '../../config/appConfig';
+import { checkDestination } from '../shortener/destination';
+import { sessionGuard } from '../../stores/useAuthStore';
 import { QRScannerModal } from './QRScannerModal';
-import type { QRModuleStyle } from '../../types';
+import './studio.css';
+
+const palette = [
+  ['#18191C', 'Arang'], ['#233E86', 'Biru tinta'], ['#1D5A45', 'Hijau daun'],
+  ['#8C2F26', 'Merah bata'], ['#5F3B1F', 'Cokelat kopi'],
+];
+const shapes = [['chunky', 'Kotak'], ['squircle', 'Lembut'], ['dot', 'Titik']] as const;
 
 export function QRStudioCanvas() {
-  const { qrActiveUrl, qrConfig, updateQrConfig, setQrActiveUrl, showToast } = useLinkStore();
+  const { links, qrActiveUrl, qrPending, qrRestoreId, qrConfig, updateQrConfig, setQrActiveUrl } = useLinkStore();
   const { frames, fetchPublicFrames } = useAdminStore();
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const preview = useRef<HTMLImageElement>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const applyScan = useCallback((text: string) => {
+    setQrActiveUrl(text.trim());
+    setIsScannerOpen(false);
+  }, [setQrActiveUrl]);
+  useEffect(() => { void fetchPublicFrames(); }, [fetchPublicFrames]);
 
-  useEffect(() => {
-    fetchPublicFrames();
-  }, [fetchPublicFrames]);
+  const expiresAt = links.find(link => link.shortUrl === qrActiveUrl)?.expiresAt;
+  const paused = !!qrRestoreId || qrPending?.some(link => link.shortUrl === qrActiveUrl);
+  const frame = frames.find(f => f.isActive && f.kode === qrConfig.frameType);
+  const invalid = qrActiveUrl && checkDestination(qrActiveUrl).message;
+  const svg = useMemo(() => {
+    if (!qrActiveUrl || invalid) return '';
+    try {
+      return generateQRSvgString(qrActiveUrl, { ...qrConfig, frameText: frame?.teksCta ?? '' });
+    } catch { return ''; }
+  }, [qrActiveUrl, qrConfig, frame, invalid]);
+  const error = invalid || (qrActiveUrl && !svg ? 'Alamat terlalu panjang. Gunakan tautan yang lebih pendek.' : '');
+  const canExport = !!svg && !paused;
+  const darkEnough = calculateContrastAgainstWhite(qrConfig.fgColor).ratio >= 4.5;
 
-  const contrastInfo = calculateContrastAgainstWhite(qrConfig.fgColor);
-
-  useEffect(() => {
-    if (canvasRef.current) {
-      renderQRToCanvas(canvasRef.current, qrActiveUrl, qrConfig);
+  async function download(format: 'png' | 'svg') {
+    const image = preview.current;
+    if (!canExport || !image) return;
+    const current = sessionGuard();
+    try {
+      const file = format === 'png' ? await makePng(image) : new Blob([svg], { type: 'image/svg+xml' });
+      // Pembuatan PNG dapat selesai setelah tautan dihapus atau pemeriksaan ulang dimulai.
+      const state = useLinkStore.getState();
+      if (!current() || image !== preview.current || state.qrActiveUrl !== qrActiveUrl ||
+          state.qrRestoreId || state.qrPending?.some(link => link.shortUrl === qrActiveUrl)) return;
+      downloadQR(file, format);
+    } catch {
+      if (current() && image === preview.current) {
+        useLinkStore.getState().showToast('Unduhan gagal. Coba lagi atau pilih format lain.', false);
+      }
     }
-  }, [qrActiveUrl, qrConfig]);
+  }
 
-  const handleDownloadPng = () => {
-    if (!canvasRef.current) return;
-    downloadCanvasAsPng(canvasRef.current, `sniplink-qr-${Date.now()}.png`);
-    showToast('Berkas PNG resolusi tinggi berhasil diunduh!');
-  };
-
-  const handleDownloadSvg = () => {
-    const svg = generateQRSvgString(qrActiveUrl, qrConfig);
-    downloadSvgString(svg, `sniplink-vector-${Date.now()}.svg`);
-    showToast('Berkas SVG vektor murni berhasil diunduh!');
-  };
-
-  const SOLID_PALETTE = [
-    { hex: '#0058BE', name: 'Royal Blue' },
-    { hex: '#131B2E', name: 'Ink Navy' },
-    { hex: '#D6393D', name: 'Pop Coral' },
-    { hex: '#FEA619', name: 'Sunshine Yellow' },
-    { hex: '#10B981', name: 'Mint Light' },
-  ];
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
+  return <div className="qr-studio">
+    <section className="qr-stage" aria-label="Pratinjau QR">
+      <svg aria-hidden="true" className="qr-ring" viewBox="0 0 400 400" fill="none" strokeWidth="66">
+        <path stroke="currentColor" d="M70 300A164 164 0 0 1 300 70"/>
+        <path stroke="var(--ring-shadow)" d="M330 100A164 164 0 0 1 100 330"/>
+      </svg>
+      {svg ? <>
+        <img ref={preview} key={svg} alt="Pratinjau QR" decoding="sync"
+          src={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)} />
+        <p>{darkEnough ? 'Warna cukup gelap untuk dipindai' : 'Pilih warna yang lebih gelap'}</p>
+      </> : <div className="qr-empty">
+        <QrCode size={56} aria-hidden="true" />
+        <span>{paused ? 'Memeriksa tautan…' : error ? 'Periksa alamat' : 'Isi alamat untuk melihat QR'}</span>
+      </div>}
+    </section>
+    <div className="qr-scroll">
+      <section className="qr-controls" aria-label="Editor QR">
+        <header>
+          <h1>Studio QR</h1>
+          <button className="qr-scan" aria-haspopup="dialog" onClick={event => {
+            // Dialog mengembalikan fokus sendiri saat ditutup, sebelum pengguna mulai mengetik.
+            event.currentTarget.focus();
+            setIsScannerOpen(true);
+          }}><ScanLine size={22} />Pindai</button>
+        </header>
         <div>
-          <h2 className="text-xl font-extrabold text-snip-ink dark:text-white tracking-tight">Playful QR Studio</h2>
-          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">Kustomisasi kode QR visual dengan warna solid dan frame stiker siap cetak.</p>
+          <label htmlFor="qr-url">Isi QR</label>
+          <input id="qr-url" type="url" placeholder="https://contoh.id/menu" value={qrActiveUrl}
+            autoComplete="off" autoCapitalize="off" spellCheck={false} aria-invalid={!!error}
+            aria-describedby={error ? 'qr-error' : undefined}
+            onChange={e => setQrActiveUrl(e.target.value.trim())} />
+          {error && <p id="qr-error" role="alert">{error}</p>}
         </div>
-        <button 
-          type="button" 
-          onClick={() => setIsScannerOpen(true)}
-          className="btn-neo-surface btn-neo-sm flex items-center gap-1.5 shrink-0"
-          title="Buka Kamera Pemindai"
-        >
-          <Camera className="w-3.5 h-3.5 text-snip-primary" />
-          <span>Pindai</span>
-        </button>
-      </div>
-
-      {/* QR Canvas Stage Card */}
-      <section className="card-neo flex flex-col items-center p-4 bg-white dark:bg-slate-900">
-        <div className="w-full flex items-center justify-between mb-3">
-          <div className={`px-2 py-0.5 rounded border text-[11px] font-extrabold flex items-center gap-1.5 ${contrastInfo.bgColorClass}`}>
-            <span className="w-2 h-2 rounded-full bg-current"></span>
-            <span>{contrastInfo.label}</span>
+        <fieldset><legend>Warna</legend>
+          <div className="qr-colors">{palette.map(([hex, name]) =>
+            <button key={hex} className="qr-color" title={name} aria-label={name}
+              aria-pressed={hex === qrConfig.fgColor} onClick={() => updateQrConfig({ fgColor: hex })}>
+              <span style={{ backgroundColor: hex }} />
+            </button>)}</div>
+        </fieldset>
+        <fieldset><legend>Bentuk titik</legend>
+          <div className="qr-options qr-shapes">{shapes.map(([style, name]) =>
+            <button key={style} aria-pressed={style === qrConfig.moduleStyle}
+              onClick={() => updateQrConfig({ moduleStyle: style })}>
+              <span aria-hidden="true" className={style} />{name}
+            </button>)}</div>
+        </fieldset>
+        <fieldset><legend>Bingkai</legend>
+          <div className="qr-options">
+            <button aria-pressed={!frame} onClick={() => updateQrConfig({ frameType: 'none', frameText: '' })}>Tanpa bingkai</button>
+            {frames.filter(f => f.isActive).map(f =>
+              <button key={f.id} aria-pressed={frame?.id === f.id}
+                onClick={() => updateQrConfig({ frameType: f.kode, frameText: f.teksCta })}>{f.teksCta}</button>)}
           </div>
-          <div className="bg-snip-muted dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded px-2 py-0.5 text-[10px] font-extrabold text-snip-ink dark:text-slate-200">
-            300 DPI Ready
-          </div>
-        </div>
-
-        {/* Frame Outer Wrapper - Tetap putih agar pembacaan kamera fisik 100% akurat */}
-        <div className="bg-white border-3 border-snip-ink dark:border-slate-300 rounded-lg shadow-neo-deep dark:shadow-[4px_4px_0px_#000000] p-4 pb-3 flex flex-col items-center gap-2 relative">
-          <div className="relative flex items-center justify-center">
-            <canvas 
-              ref={canvasRef} 
-              width={220} 
-              height={220} 
-              className="block rounded-md" 
-            />
-
-            {qrConfig.hasLogo && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="w-11 h-11 bg-white border-2 border-snip-ink rounded-lg shadow-[2px_2px_0px_#131B2E] flex items-center justify-center text-snip-primary">
-                  <LinkIcon className="w-6 h-6" strokeWidth={3} />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {qrConfig.frameType !== 'none' && (
-            <div className="bg-snip-accent text-snip-ink border-2 border-snip-ink rounded-sm text-xs font-extrabold px-3 py-1 shadow-[2px_2px_0px_#131B2E] uppercase">
-              {(() => {
-                const activeFrame = frames.find(f => f.kode === qrConfig.frameType);
-                if (activeFrame) return activeFrame.teksCta;
-                if (qrConfig.frameText) return qrConfig.frameText;
-                if (qrConfig.frameType === 'scan-me') return 'SCAN ME!';
-                if (qrConfig.frameType === 'menu') return 'LIHAT MENU';
-                if (qrConfig.frameType === 'wifi') return 'FREE WI-FI';
-                return 'SCAN ME!';
-              })()}
-            </div>
-          )}
-        </div>
-
-        {/* Target URL Pill */}
-        <div className="mt-3 bg-snip-bg dark:bg-slate-800 border border-snip-ink dark:border-slate-600 rounded-md px-3 py-1.5 text-xs max-w-full truncate flex items-center gap-1.5">
-          <span className="font-extrabold text-snip-ink dark:text-slate-200 shrink-0">Target:</span>
-          <span className="font-bold text-snip-primary dark:text-sky-400 truncate">{qrActiveUrl}</span>
+        </fieldset>
+        <button className="qr-logo" role="switch" aria-checked={qrConfig.hasLogo}
+          onClick={() => updateQrConfig({ hasLogo: !qrConfig.hasLogo })}>Tanda Osela di tengah<span /></button>
+        {expiresAt && Number.isFinite(Date.parse(expiresAt)) && (
+          <p className="qr-expiry" role="status">Tautan sementara. QR ini berlaku sampai <time dateTime={expiresAt}>
+            {new Date(expiresAt).toLocaleDateString('id-ID', { dateStyle: 'long', timeZone: 'Asia/Jakarta' })}
+          </time>.</p>
+        )}
+        {paused && <p role="status">Unduhan dijeda sampai tautan terverifikasi. Kami akan memeriksanya lagi secara otomatis.</p>}
+        <div className="qr-options qr-download">
+          <button disabled={!canExport} onClick={() => download('png')}><Download size={18} />Unduh PNG</button>
+          <button disabled={!canExport} onClick={() => download('svg')}>Unduh SVG</button>
         </div>
       </section>
-
-      {/* QR Controls Card */}
-      <section className="card-neo flex flex-col gap-4">
-        {/* 1. Tautan Target */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-[11px] font-extrabold uppercase text-snip-ink dark:text-slate-200 tracking-wider">
-            1. Tautan Target QR
-          </label>
-          <input 
-            type="text" 
-            value={qrActiveUrl} 
-            onChange={e => setQrActiveUrl(e.target.value.trim() || APP_CONFIG.baseUrl)}
-            placeholder="https://..."
-            className="input-neo text-xs"
-          />
-        </div>
-
-        {/* 2. Warna Modul Solid (Anti-Gradient & Anti-Kamuflase Dark Mode) */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-[11px] font-extrabold uppercase text-snip-ink dark:text-slate-200 tracking-wider">
-            2. Warna Modul Solid (Anti-Gradient)
-          </label>
-          <div className="flex gap-2.5">
-            {SOLID_PALETTE.map(c => {
-              const isSelected = qrConfig.fgColor === c.hex;
-              const isDarkColor = c.hex === '#131B2E';
-              return (
-                <button
-                  key={c.hex}
-                  type="button"
-                  onClick={() => updateQrConfig({ fgColor: c.hex })}
-                  style={{ backgroundColor: c.hex }}
-                  title={c.name}
-                  className={`w-10 h-10 rounded-md border-2 transition-all flex items-center justify-center text-white cursor-pointer ${
-                    isDarkColor
-                      ? 'border-snip-ink dark:border-white dark:ring-2 dark:ring-white/80'
-                      : 'border-snip-ink dark:border-slate-300'
-                  } shadow-[2px_2px_0px_#131B2E] dark:shadow-[2px_2px_0px_#000000] ${
-                    isSelected 
-                      ? '-translate-y-1 ring-2 ring-snip-primary dark:ring-[#FEA619] dark:ring-offset-2 dark:ring-offset-slate-900' 
-                      : 'hover:opacity-90'
-                  }`}
-                >
-                  {isSelected && <Check className="w-5 h-5 font-extrabold drop-shadow" />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3. Bentuk Modul Pixel */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-[11px] font-extrabold uppercase text-snip-ink dark:text-slate-200 tracking-wider">
-            3. Bentuk Modul Pixel
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            {(['chunky', 'squircle', 'dot'] as QRModuleStyle[]).map(style => (
-              <button
-                key={style}
-                type="button"
-                onClick={() => updateQrConfig({ moduleStyle: style })}
-                className={`text-xs font-bold py-2 px-2.5 rounded-md border-2 border-snip-ink dark:border-slate-500 shadow-neo-low dark:shadow-none capitalize cursor-pointer transition-colors ${
-                  qrConfig.moduleStyle === style 
-                    ? 'bg-snip-primary text-white translate-x-[1px] translate-y-[1px]' 
-                    : 'bg-white dark:bg-slate-800 text-snip-ink dark:text-slate-200 hover:dark:bg-slate-700'
-                }`}
-              >
-                {style === 'chunky' ? 'Chunky Block' : style === 'squircle' ? 'Squircle' : 'Round Dot'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 4. Frame Stiker CTA */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-[11px] font-extrabold uppercase text-snip-ink dark:text-slate-200 tracking-wider">
-            4. Frame Stiker Aksi (CTA)
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {(frames.length > 0 
-              ? frames.filter(f => f.isActive) 
-              : [
-                  { id: '1', nama: 'Scan Me', kode: 'scan-me', teksCta: 'SCAN ME!' },
-                  { id: '2', nama: 'Menu Resto', kode: 'menu', teksCta: 'LIHAT MENU' },
-                  { id: '3', nama: 'Koneksi WiFi', kode: 'wifi', teksCta: 'FREE WI-FI' }
-                ]
-            ).map(frame => (
-              <button
-                key={frame.kode}
-                type="button"
-                onClick={() => updateQrConfig({ frameType: frame.kode, frameText: frame.teksCta })}
-                className={`text-xs font-bold py-2 px-2.5 rounded-md border-2 border-snip-ink dark:border-slate-500 shadow-neo-low dark:shadow-none cursor-pointer transition-colors ${
-                  qrConfig.frameType === frame.kode 
-                    ? 'bg-snip-primary text-white translate-x-[1px] translate-y-[1px]' 
-                    : 'bg-white dark:bg-slate-800 text-snip-ink dark:text-slate-200 hover:dark:bg-slate-700'
-                }`}
-              >
-                "{frame.teksCta}"
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => updateQrConfig({ frameType: 'none', frameText: '' })}
-              className={`text-xs font-bold py-2 px-2.5 rounded-md border-2 border-snip-ink dark:border-slate-500 shadow-neo-low dark:shadow-none cursor-pointer transition-colors ${
-                qrConfig.frameType === 'none' 
-                  ? 'bg-snip-primary text-white translate-x-[1px] translate-y-[1px]' 
-                  : 'bg-white dark:bg-slate-800 text-snip-ink dark:text-slate-200 hover:dark:bg-slate-700'
-              }`}
-            >
-              Tanpa Frame
-            </button>
-          </div>
-        </div>
-
-        {/* 5. Center Logo Toggle */}
-        <div className="flex items-center justify-between pt-1 border-t border-slate-200 dark:border-slate-700">
-          <div>
-            <div className="text-xs font-extrabold text-snip-ink dark:text-slate-100">Sematan Logo di Tengah</div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400">Mempertahankan error correction 30% (Level H)</div>
-          </div>
-          <input 
-            type="checkbox"
-            checked={qrConfig.hasLogo}
-            onChange={e => updateQrConfig({ hasLogo: e.target.checked })}
-            className="w-5 h-5 accent-snip-primary cursor-pointer"
-          />
-        </div>
-
-        {/* Download Buttons */}
-        <div className="grid grid-cols-2 gap-2 pt-2 border-t-2 border-snip-ink dark:border-slate-700">
-          <button 
-            type="button" 
-            onClick={handleDownloadPng}
-            className="btn-neo-accent btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Unduh PNG (HD)</span>
-          </button>
-          <button 
-            type="button" 
-            onClick={handleDownloadSvg}
-            className="btn-neo-surface btn-neo-sm flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <FileCode className="w-3.5 h-3.5" />
-            <span>Ekspor SVG</span>
-          </button>
-        </div>
-      </section>
-
-      {/* QR Scanner Modal */}
-      <QRScannerModal 
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        onScanned={(text) => {
-          setQrActiveUrl(text);
-          showToast(`QR terbaca: ${text}`);
-          setIsScannerOpen(false);
-        }}
-      />
     </div>
-  );
+    <QRScannerModal isOpen={isScannerOpen} onClose={() => setIsScannerOpen(false)} onScanned={applyScan} />
+  </div>;
 }

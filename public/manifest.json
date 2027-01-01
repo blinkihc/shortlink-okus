@@ -1,11 +1,11 @@
 {
-  "name": "SnipLink & QR Generator",
-  "short_name": "SnipLink",
-  "description": "Pemendek Tautan Kilat & Studio Kode QR Bergaya Neo-Pop Utility",
+  "name": "Osela",
+  "short_name": "Osela",
+  "description": "Pemendek tautan dan Studio QR",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F4F6FD",
-  "theme_color": "#0058BE",
+  "background_color": "#F7F7F5",
+  "theme_color": "#FFD84A",
   "orientation": "portrait-primary",
   "icons": [
     {

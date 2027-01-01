@@ -1,3 +1,4 @@
+import { qrFields } from '../src/utils/linkFields';
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -246,11 +247,16 @@ function seedDefaultAdmin() {
   }
 }
 
-function formatRowToLink(row: any, domain: string): LinkItem {
+const linkColumns = `id, user_id, is_claimed, expires_at, original_url, short_slug, category,
+  is_active, is_pinned, length(coalesce(pin_code, '')) > 0 AS is_protected,
+  clicks, scans, qr_config, created_at, updated_at`;
+
+function formatRowToLink(row: any, domain: string, scope: LinkScope): LinkItem {
+  const hidden = row.is_protected && scope.isAdmin && row.user_id !== scope.userId;
   let parsedQrConfig: QrStudioConfig | undefined = undefined;
-  if (row.qr_config) {
+  if (!hidden && row.qr_config) {
     try {
-      parsedQrConfig = JSON.parse(row.qr_config);
+      parsedQrConfig = qrFields(JSON.parse(row.qr_config));
     } catch {
       parsedQrConfig = undefined;
     }
@@ -259,16 +265,15 @@ function formatRowToLink(row: any, domain: string): LinkItem {
   return {
     id: row.id,
     userId: row.user_id || undefined,
-    guestToken: row.guest_token || undefined,
     isClaimed: Boolean(row.is_claimed),
     expiresAt: row.expires_at || undefined,
-    originalUrl: row.original_url,
+    originalUrl: hidden ? '' : row.original_url,
     shortSlug: row.short_slug,
     shortUrl: `https://${domain}/${row.short_slug}`,
     category: row.category as LinkCategory,
     isActive: Boolean(row.is_active),
     isPinned: Boolean(row.is_pinned),
-    pinCode: row.pin_code || undefined,
+    isProtected: Boolean(row.is_protected),
     clicks: Number(row.clicks) || 0,
     scans: Number(row.scans) || 0,
     qrConfig: parsedQrConfig,
@@ -410,68 +415,92 @@ export const userRepo = {
     return db.query('SELECT id, email, name, avatar_url, role, auth_provider, google_id, created_at, updated_at FROM users ORDER BY created_at DESC').all() as any[];
   },
 
-  setPassword: (id: string, passwordHash: string): boolean => {
+  setPassword: (id: string, passwordHash: string, previousHash: string | null): boolean => {
     const now = new Date().toISOString();
     const result = db.run(
-      'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
-      [passwordHash, now, id]
+      'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash IS ?',
+      [passwordHash, now, id, previousHash]
     );
     return result.changes > 0;
   }
 };
 
+export type LinkScope =
+  | { userId: string; isAdmin: boolean; guestToken?: never }
+  | { guestToken: string; userId?: never; isAdmin?: never };
+
+const activeGuest = `guest_token = ? AND user_id IS NULL AND is_claimed = 0
+  AND is_active = 1 AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))`;
+
+function linkFilter(scope: LinkScope) {
+  if (scope?.userId && !scope.guestToken) {
+    const sql = scope.isAdmin === true
+      ? "EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin' AND length(password_hash) > 0)"
+      : 'user_id = ?';
+    return { sql, args: [scope.userId] };
+  }
+  if (scope?.guestToken?.trim() && !scope.userId && !scope.isAdmin) {
+    return { sql: activeGuest, args: [scope.guestToken] };
+  }
+  throw new Error('Identitas sesi diperlukan.');
+}
+
+function requireAnalyticsScope(userId: string, isAdmin: boolean) {
+  const user = userId && userRepo.findById(userId);
+  if (user && isAdmin === false && user.role === 'user' && user.password_hash) return;
+  if (user && isAdmin === true && user.role === 'admin' && user.password_hash) return;
+  throw new Error('Akses statistik ditolak.');
+}
+
 export const linkRepo = {
-  getAll: (domain: string, filter?: { userId?: string; isAdmin?: boolean; guestToken?: string }): LinkItem[] => {
-    let rows: any[] = [];
-    if (filter?.isAdmin) {
-      rows = db.query('SELECT * FROM links ORDER BY is_pinned DESC, created_at DESC').all();
-    } else if (filter?.userId) {
-      rows = db.query('SELECT * FROM links WHERE user_id = ? ORDER BY is_pinned DESC, created_at DESC').all(filter.userId);
-    } else if (filter?.guestToken) {
-      rows = db.query(`
-        SELECT * FROM links 
-        WHERE guest_token = ? AND is_claimed = 0 AND (expires_at IS NULL OR expires_at > datetime('now'))
-        ORDER BY is_pinned DESC, created_at DESC
-      `).all(filter.guestToken);
-    } else {
-      // Fallback: tampilkan semua tautan aktif
-      rows = db.query('SELECT * FROM links ORDER BY is_pinned DESC, created_at DESC').all();
-    }
-    return rows.map(r => formatRowToLink(r, domain));
+  getAll: (domain: string, scope: LinkScope): LinkItem[] => {
+    const { sql, args } = linkFilter(scope);
+    const rows = db.query(`SELECT ${linkColumns} FROM links WHERE ${sql} ORDER BY is_pinned DESC, created_at DESC`).all(...args);
+    return rows.map(row => formatRowToLink(row, domain, scope));
   },
 
-  getBySlug: (slug: string, domain: string): LinkItem | null => {
-    const row = db.query('SELECT * FROM links WHERE short_slug = ?').get(slug) as any;
+  // Khusus pengalihan publik. Jangan kirim objek ini sebagai respons koleksi.
+  getBySlug: (slug: string, domain: string, inputPin?: string) => {
+    const row = db.query(`
+      SELECT id, short_slug, is_active, is_pinned, clicks, scans,
+        CASE WHEN is_active = 1 AND (coalesce(pin_code, '') = '' OR pin_code = ?)
+          THEN original_url END AS destination
+      FROM links WHERE short_slug = ?
+        AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
+    `).get(inputPin ?? null, slug) as {
+      id: string; short_slug: string; is_active: number; is_pinned: number;
+      clicks: number; scans: number; destination: string | null;
+    } | null;
     if (!row) return null;
-
-    // Periksa apakah tautan tamu sudah kadaluwarsa
-    if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
-      return null;
-    }
-
-    return formatRowToLink(row, domain);
+    return {
+      id: row.id, shortSlug: row.short_slug, shortUrl: `https://${domain}/${row.short_slug}`,
+      originalUrl: row.destination, isActive: Boolean(row.is_active),
+      isPinned: Boolean(row.is_pinned), clicks: row.clicks, scans: row.scans
+    };
   },
 
-  getById: (id: string, domain: string): LinkItem | null => {
-    const row = db.query('SELECT * FROM links WHERE id = ?').get(id);
-    return row ? formatRowToLink(row, domain) : null;
+  getById: (id: string, domain: string, scope: LinkScope): LinkItem | null => {
+    const { sql, args } = linkFilter(scope);
+    const row = db.query(`SELECT ${linkColumns} FROM links WHERE id = ? AND ${sql}`).get(id, ...args);
+    return row ? formatRowToLink(row, domain, scope) : null;
   },
 
   countGuestActiveLinks: (guestToken: string): number => {
     const row = db.query(`
       SELECT COUNT(*) as count FROM links 
-      WHERE guest_token = ? AND is_claimed = 0 AND (expires_at IS NULL OR expires_at > datetime('now'))
+      WHERE ${activeGuest}
     `).get(guestToken) as { count: number };
     return row?.count || 0;
   },
 
   claimGuestLinks: (guestToken: string, userId: string): number => {
-    const now = new Date().toISOString();
+    if (!guestToken?.trim() || !userId) return 0;
     const res = db.run(`
-      UPDATE links 
-      SET user_id = ?, expires_at = NULL, is_claimed = 1, updated_at = ?
-      WHERE guest_token = ? AND (is_claimed = 0 OR user_id IS NULL)
-    `, [userId, now, guestToken]);
+      UPDATE links
+      SET user_id = ?, guest_token = NULL, expires_at = NULL, is_claimed = 1, updated_at = ?
+      WHERE ${activeGuest}
+        AND EXISTS (SELECT 1 FROM users WHERE id = ? AND length(password_hash) > 0)
+    `, [userId, new Date().toISOString(), guestToken, userId]);
     return res.changes;
   },
 
@@ -496,6 +525,7 @@ export const linkRepo = {
     expiresAt?: string;
   }, domain: string): LinkItem => {
     const now = new Date().toISOString();
+    if (!!data.userId === !!data.guestToken?.trim()) throw new Error('Identitas sesi diperlukan.');
     const id = `link-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const qrConfigStr = data.qrConfig ? JSON.stringify(data.qrConfig) : null;
 
@@ -518,36 +548,22 @@ export const linkRepo = {
       ]
     );
 
-    return linkRepo.getById(id, domain)!;
+    const scope: LinkScope = data.userId
+      ? { userId: data.userId, isAdmin: false }
+      : { guestToken: data.guestToken! };
+    return linkRepo.getById(id, domain, scope)!;
   },
 
-  delete: (id: string, requesterUserId?: string, isAdmin?: boolean): boolean => {
-    if (isAdmin) {
-      const res = db.run('DELETE FROM links WHERE id = ?', [id]);
-      return res.changes > 0;
-    }
-    if (requesterUserId) {
-      const res = db.run('DELETE FROM links WHERE id = ? AND user_id = ?', [id, requesterUserId]);
-      return res.changes > 0;
-    }
-    // Jika penghapusan umum / tamu
-    const res = db.run('DELETE FROM links WHERE id = ?', [id]);
-    return res.changes > 0;
+  delete: (id: string, scope: LinkScope): boolean => {
+    const { sql, args } = linkFilter(scope);
+    return db.run(`DELETE FROM links WHERE id = ? AND ${sql}`, [id, ...args]).changes > 0;
   },
 
-  togglePin: (id: string, domain: string, requesterUserId?: string, isAdmin?: boolean): LinkItem | null => {
-    let existing: { is_pinned: number } | null = null;
-    if (isAdmin || !requesterUserId) {
-      existing = db.query('SELECT is_pinned FROM links WHERE id = ?').get(id) as { is_pinned: number } | null;
-    } else {
-      existing = db.query('SELECT is_pinned FROM links WHERE id = ? AND user_id = ?').get(id, requesterUserId) as { is_pinned: number } | null;
-    }
-
-    if (!existing) return null;
-
-    const newPinned = existing.is_pinned === 1 ? 0 : 1;
-    db.run('UPDATE links SET is_pinned = ?, updated_at = ? WHERE id = ?', [newPinned, new Date().toISOString(), id]);
-    return linkRepo.getById(id, domain);
+  togglePin: (id: string, domain: string, scope: LinkScope): LinkItem | null => {
+    const { sql, args } = linkFilter(scope);
+    const row = db.query(`UPDATE links SET is_pinned = 1 - is_pinned, updated_at = ?
+      WHERE id = ? AND ${sql} RETURNING ${linkColumns}`).get(new Date().toISOString(), id, ...args);
+    return row ? formatRowToLink(row, domain, scope) : null;
   },
 
   recordClick: (linkId: string, referrer: string, os: string, ipHash?: string) => {
@@ -578,13 +594,14 @@ export const linkRepo = {
     })();
   },
 
-  getAnalyticsSummary: (userId?: string, isAdmin?: boolean) => {
+  getAnalyticsSummary: (userId: string, isAdmin: boolean) => {
+    requireAnalyticsScope(userId, isAdmin);
     let totalLinks = 0;
     let totals = { totalClicks: 0, totalScans: 0 };
     let referrerRows: { referrer: string; count: number }[] = [];
     let osRows: { os: string; count: number }[] = [];
 
-    if (isAdmin || !userId) {
+    if (isAdmin) {
       totalLinks = (db.query('SELECT COUNT(*) as count FROM links').get() as { count: number }).count;
       const res = db.query('SELECT SUM(clicks) as totalClicks, SUM(scans) as totalScans FROM links').get() as any;
       totals.totalClicks = res?.totalClicks || 0;
@@ -637,9 +654,10 @@ export const linkRepo = {
     };
   },
 
-  getEvents: (userId?: string, isAdmin?: boolean) => {
+  getEvents: (userId: string, isAdmin: boolean) => {
+    requireAnalyticsScope(userId, isAdmin);
     let rows: any[] = [];
-    if (isAdmin || !userId) {
+    if (isAdmin) {
       rows = db.query(`
         SELECT id, link_id, event_type, timestamp, referrer, os 
         FROM analytics_events 
@@ -665,9 +683,10 @@ export const linkRepo = {
     }));
   },
 
-  resetAnalytics: (userId?: string, isAdmin?: boolean) => {
+  resetAnalytics: (userId: string, isAdmin: boolean) => {
     db.transaction(() => {
-      if (isAdmin || !userId) {
+      requireAnalyticsScope(userId, isAdmin);
+      if (isAdmin) {
         db.run('UPDATE links SET clicks = 0, scans = 0');
         db.run('DELETE FROM analytics_events');
       } else {

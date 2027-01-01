@@ -45,7 +45,6 @@ export interface UserProfile {
 export interface LinkItem {
   id: string;
   userId?: string;
-  guestToken?: string;
   isClaimed?: boolean;
   originalUrl: string;
   shortSlug: string;
@@ -53,7 +52,7 @@ export interface LinkItem {
   category: LinkCategory;
   isActive: boolean;
   isPinned: boolean;
-  pinCode?: string;       // 4 digit PIN jika link diproteksi
+  isProtected?: boolean;
   expiresAt?: string;     // Tanggal kedaluwarsa ISO (5 hari untuk tamu)
   createdAt: string;      // Tanggal pembuatan ISO
   updatedAt: string;

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, expect, beforeEach, spyOn } from 'bun:test';
 import { useAnalyticsStore } from './useAnalyticsStore';
 
 describe('Zustand useAnalyticsStore Tests', () => {
@@ -96,4 +96,18 @@ describe('Zustand useAnalyticsStore Tests', () => {
     expect(osBreakdown.androidPct).toBe(75);
     expect(osBreakdown.iosPct).toBe(25);
   });
+});
+
+it('T2 does not show previous events when access is denied', async () => {
+  const store = useAnalyticsStore.getState();
+  const fetchMock = spyOn(globalThis, 'fetch');
+  try {
+    await store.recordClick('qa-event');
+    fetchMock.mockResolvedValue(new Response(null, { status: 401 }));
+    await store.initializeAnalytics();
+    expect(useAnalyticsStore.getState().events.length).toBe(0);
+  } finally {
+    fetchMock.mockRestore();
+    store.clearEvents();
+  }
 });

@@ -1,7 +1,7 @@
 export const APP_CONFIG = {
-  appName: 'SnipLink',
+  appName: 'Osela',
   appVersion: '1.0.0',
-  defaultDomain: (import.meta.env?.VITE_APP_DOMAIN as string) || 'okus.me',
+  defaultDomain: (import.meta.env?.VITE_APP_DOMAIN as string) || 'osela.id',
   get baseUrl(): string {
     return `https://${this.defaultDomain}`;
   },
