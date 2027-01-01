@@ -1,6 +1,6 @@
 # Data Osela · Akun, tautan dan kampanye
 
-**D3 · Draf 1 Januari 2027.** Sesuai [PRD](PRD.md) dan [tahapan](TUGAS.md). Semua tambahan, batas waktu dan nama di bawah adalah **usulan, BELUM DIPUTUSKAN**. Belum ada migrasi. Baca bersama [arsitektur](ARCHITECTURE.md), [API](API.md) dan [keamanan](SECURITY.md).
+**D3 · Draf 1 Januari 2027.** Sesuai [PRD](PRD.md) dan [tahapan](TUGAS.md). Di luar [acuan F0-08](#f0-08--status-akun), tambahan, batas waktu dan nama D3 adalah **usulan, BELUM DIPUTUSKAN**. Belum ada migrasi. Baca bersama [arsitektur](ARCHITECTURE.md), [API](API.md) dan [keamanan](SECURITY.md).
 
 ## Dasar yang dibaca
 
@@ -19,12 +19,48 @@ Gunakan ID teks buram, angka versi bulat tidak negatif, waktu UTC ISO 8601 denga
 
 Setiap penulisan memeriksa keadaan akun dan pemilik dalam transaksi singkat yang sama dengan perubahannya. Kegagalan satu langkah membatalkan semuanya. Jangan menunggu email, jaringan atau gambar sambil mengunci basis data. Indeks berikut kandidat untuk ditinjau dengan volume data uji, tanpa janji kapasitas.
 
+## F0-08 · Status akun
+
+**Acuan cabang uji, 2 Januari 2027.** Bagian ini menggantikan usulan D3 tentang status akun dan melengkapi simulasi awal di bawah. [Skema e4ffd01](https://github.com/blinkihc/shortlink-okus/blob/e4ffd01fa034efe887094d153c73d3427c1f8088/server/db.ts#L77-L101) sudah mempunyai `auth_version` dan `admin_activations`. Dua kolom berikut belum diterapkan. Satu-satunya sumber status saat aplikasi berjalan adalah **`users.account_status` pada baris ID akun yang dibaca server**.
+
+| Kolom | Aturan |
+|---|---|
+| `account_status` | Teks wajib, bawaan `unknown`. Batasi dengan CHECK ke `active` (aktif), `inactive` (nonaktif), `unknown` (belum diketahui). |
+| `legacy_login` | Bilangan wajib, bawaan 0. CHECK mengizinkan 0, atau 1 hanya untuk `unknown`. Nilai 1 hanya mempertahankan pemeriksaan akses lama bagi baris yang sudah ada saat migrasi. |
+
+### Siapa yang menetapkan status
+
+- **Akun lama.** Gunakan keputusan eksplisit pemilik layanan atau petugas yang ditunjuk berdasarkan catatan pengaktifan atau penonaktifan yang dapat diverifikasi untuk ID internal tersebut. Selama uji, pembuat data fiktif bertindak sebagai petugas dan menyediakan keputusan contoh. Tanpa bukti sah, biarkan `unknown`. Sandi, keberhasilan masuk, sesi, kecocokan email, peran, aktivitas dan status tautan tidak menetapkan status.
+- **Akun baru.** Server menetapkan `active` saat transaksi pendaftaran lokal biasa berhasil. Admin bawaan menunggu sebagai `unknown`. Hanya penyelesaian aktivasi awal yang sah dapat mengaktifkannya melalui jalur itu. Pendaftaran dan aktivasi tidak membuktikan kendali email. Penulis lain tanpa keputusan mendapat `unknown` dan 0.
+- **Perubahan.** Hanya proses internal berwenang boleh menetapkan nonaktif, mengaktifkan kembali atau menarik keputusan. Gunakan ID, status dan versi yang diharapkan, tujuan serta rujukan keputusan. Periksa asal dan kecocokan lingkungan. Tolak seluruh kelompok sebelum menerapkan bila ada ID kosong, ganda, asing, bertentangan, versi basi atau nilai salah. Jangan membuat akun dari daftar. Jangan timpa keputusan terdahulu dengan ketiadaan bukti atau daftar lama. Tidak ada jalur publik untuk mengubah kedua kolom.
+
+### Urutan penerapan
+
+1. Pada salinan terisolasi, catat jumlah, versi dan kepemilikan. Jeda penulis lama. Dalam satu transaksi periksa bentuk tabel, tambahkan kedua kolom mengikuti [aturan SQLite](https://www.sqlite.org/lang_altertable.html#alter_table_add_column) dan tandai semua baris yang sudah ada dengan `legacy_login=1`. Semuanya berstatus `unknown`. Biarkan versi, peran, kredensial dan tautan utuh. Lakukan sebelum membuat akun bawaan baru.
+2. Catat keberhasilan migrasi dalam transaksi yang sama. Gunakan pasangan kolom beserta batasannya sebagai penanda bila belum ada catatan versi migrasi. Bila sudah lengkap dan cocok, lewati seluruh langkah termasuk penandaan. Jika skema sebagian, tidak cocok atau operasi gagal, batalkan dan tahan peralihan. Jangan menafsirkan galat baca sebagai `unknown`. Pasang pembaca dan penulis yang memahami status sebelum membuka kembali akses. Uji skema baru kosong, skema lama dan skema yang sudah pernah dimigrasi. Jangan kembali ke versi yang mengabaikan akun nonaktif.
+3. Uji tanpa keputusan dahulu. Bandingkan himpunan ID yang lolos aturan lama sebelum dan sesudah. Selisih wajib kosong. Lalu terapkan keputusan terverifikasi per kelompok kecil. Hitung dahulu akun yang akan diminta masuk ulang dan pastikan jalur admin tetap tersedia. Tahan perubahan massal yang tidak bisa dijelaskan. Laporkan hanya jumlah per status, pengecualian dan hasil.
+4. Untuk perubahan nyata pada status, cabut pengecualian lama secara permanen, naikkan `auth_version` sekali dan cabut bukti yang masih berlaku dalam transaksi yang sama. Cocokkan ID, status dan versi saat menulis. Harus berubah tepat satu baris per keputusan baru. Jika gagal, batalkan kelompok. Keputusan identik yang sudah diterapkan tidak mengubah versi. `inactive` tidak boleh kembali mendapat akses lewat `unknown`. Tidak ada proses berkala yang mengisi ulang pengecualian.
+5. [Aturan akses dan pemulihan](SECURITY.md#f0-08--akses-akun) berlaku sebelum penerbitan sesi dan setiap penggunaan. Uji ulang cadangan dan pemulihan dengan kedua kolom serta versi. Tahan akses bila hasil pemulihan tidak bisa mempertahankan pencabutan terbaru.
+
+### Bukti simulasi F0-08
+
+SQLite 3.45.1 dalam memori, tiga tabel mengikuti deklarasi `users`, `admin_activations` dan `links` pada e4ffd01. Masukan pemeriksaan lama, kendali kotak dan versi bukti pemulihan disimulasikan terpisah. Semua ID fiktif. Tidak ada autentikasi aplikasi atau pengiriman email.
+
+| Langkah yang dijalankan | Hasil aktual |
+|---|---|
+| Buat 10.000 akun biasa serta A, B, ADM, NON, UNMAPPED, TANPA_BUKTI, GGL, MIX, KOSONG dan AKT. Tandai 10.000 akun serta enam ID pertama sebagai lolos pemeriksaan lama. Paksa gagal setelah kolom pertama lalu ulang. | Pembatalan utuh. 10.010 akun menjadi `unknown`, semua 10.006 ID yang semula lolos tetap lolos, tidak ada tambahan, 0 layak pulih. Versi B tetap 4. |
+| Uji keputusan berlawanan untuk A. Lalu petakan NON nonaktif dan tujuh contoh aktif termasuk GGL, MIX, KOSONG dan TANPA_BUKTI. Biarkan AKT dan UNMAPPED tanpa keputusan. | Konflik dibatalkan. Hanya NON keluar dari kelompok lolos. Hanya A, B, ADM layak pulih. ID asing dan versi basi mengubah 0 baris. |
+| Masukkan BARU tanpa keputusan. Ulang migrasi dan coba nilai liar, NULL serta pengecualian untuk NON. | BARU tetap tanpa akses. Isi sama saat diulang. Ketiga tulisan salah ditolak. |
+| Simpan versi bukti A, B, ADM. Nonaktifkan A dan cabut kendali kotak B. Aktifkan A dan konfirmasi ulang B. Kemudian tarik keputusan A. | Hanya bukti lama ADM tetap layak, termasuk sesudah A dan B layak kembali. A yang kembali `unknown` tidak mendapat pengecualian. UNMAPPED tetap `unknown`, 1, versi 0. Dua tautan utuh, integritas OK, 0 pelanggaran relasi. |
+
+Untuk mengulang, jalankan `python3 Osela-F0-08-simulasi.py` dari lampiran serah terima F0-08. Simulasi memakai penanda keberhasilan, tanpa sandi atau token asli. **F0-08 masih TAHAN** sampai implementasi dan verifikasi independen Full. Di luar uji, penunjukan petugas, catatan keputusan per akun, bukti kendali alamat termasuk admin dan waktu penghentian pengecualian **BELUM DIPUTUSKAN**. Jangan matikan pengecualian secara massal selama masih ada akun yang bergantung padanya.
+
 ## PRD-08 · Pemulihan akun
 
 | Tambahan | Aturan |
 |---|---|
 | `users.auth_version` | Bilangan mulai 0. Naik saat penggantian sandi, perubahan kelayakan atau pencabutan menyeluruh. Jangan gunakan `updated_at` sebagai versi sesi. |
-| `users.account_status` | Usulan jika tidak ada sumber status lain. Nilai aktif, nonaktif atau belum dipastikan. Data lama perlu pemetaan dari sumber sah. Jangan menyimpulkan aktif dari keberadaan sandi. Tanpa pemetaan, tahan pemulihan dan peluncuran kebijakan status, jangan mengunci semua login lama lewat nilai bawaan. |
+| `users.account_status`, `users.legacy_login` | Ikuti [F0-08](#f0-08--status-akun). Hanya `active` dapat dipertimbangkan untuk pemulihan. |
 | `password_resets` | Satu baris terkini per `user_id` yang merujuk pengguna. `request_id` unik, `token_digest` unik selama tersedia, `auth_version` saat terbit, `issued_at`, `expires_at`, `used_at`, `revoked_at`. Indeks waktu kedaluwarsa. Tidak menyimpan token asli atau salinan sandi. |
 | `recovery_limits` | Kunci samaran berjangka menurut lingkup, waktu kejadian dan jenis tindakan untuk hitungan bergulir. Indeks lingkup, kunci dan waktu. Berlaku sama untuk email dikenal maupun tidak. Batas di [SECURITY](SECURITY.md). |
 
@@ -94,7 +130,7 @@ Proses `d4-20270101-882ae8d5` memakai Python sqlite3 dengan SQLite 3.45.1, jurna
 
 ### F0-08 · Sumber status untuk data fiktif
 
-Pemeriksaan kolom `users` pada salinan membuktikan tidak ada `account_status`, `is_active`, `auth_version` atau `email_verified_at`. Definisi peran dan keberadaan sandi tidak cukup untuk menetapkan status. Tabel `links` menyimpan status tautan saja.
+Pemeriksaan kolom `users` pada salinan awal sebelum 922373d membuktikan tidak ada `account_status`, `is_active`, `auth_version` atau `email_verified_at`. Definisi peran dan keberadaan sandi tidak cukup untuk menetapkan status. Tabel `links` menyimpan status tautan saja.
 
 Untuk pemeriksaan data lokal, gunakan **daftar akun fiktif D4 yang diberi status eksplisit oleh pembuat data uji**. Salin status lewat ID internal dalam proses yang sama. Sumber ini tidak berlaku di luar lingkungan uji. Saya menyimulasikannya dengan relasi sementara berisi ID unik, status dan penanda kendali kotak fiktif. Tidak ada perubahan permanen pada tabel akun. Jangan membaca penanda kelayakan dari permintaan pengguna.
 
@@ -109,4 +145,4 @@ Untuk pemeriksaan data lokal, gunakan **daftar akun fiktif D4 yang diberi status
 
 Ambil irisan akun yang punya pemetaan aktif, kendali kotak terkonfirmasi, penyedia lokal, tanpa identitas Google dan memiliki penanda sandi. Hasil awal tepat A, B dan ADM. Sesudah A dinonaktifkan dan konfirmasi kotak B dicabut di relasi sementara, hanya ADM memenuhi syarat. Sidik isi enam tabel utama tetap sama. Ini pemeriksaan aturan data, belum pengujian API, surat atau sesi.
 
-**Untuk implementasi di branch.** Gunakan status `active`, `inactive` dan `unknown` dari sumber server yang berwenang. Akun lama tanpa pemetaan menjadi `unknown` untuk pemulihan. Kendali kotak yang belum terbukti juga menahan pemulihan. Jangan mengaktifkan akun atau menonaktifkan massal login lama saat menambah kolom. Periksa kembali saat Simpan, termasuk bila status berubah sesudah permintaan. Di luar data fiktif, asal status dan kendali kotak belum terbukti. Jangan memindahkan daftar uji ke produksi atau menganggap F0-08 lulus dari simulasi ini saja.
+Untuk implementasi gunakan [keputusan F0-08 dan simulasi lanjutan](#f0-08--status-akun). Daftar fiktif tidak boleh dipindahkan ke produksi.

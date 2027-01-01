@@ -1,6 +1,6 @@
 # Keamanan Osela · PRD-08–12
 
-**D3 · Draf 1 Januari 2027.** Seluruh pengamanan tambahan dan angka adalah **usulan, BELUM DIPUTUSKAN**. [PRD](PRD.md) menentukan batas peran. [API](API.md) menentukan hasil yang perlu direncanakan di D4. Ini tinjauan [kode 14286ff](https://github.com/blinkihc/shortlink-okus/tree/14286ff19b528b49d3744d6eaa2ee80888b6db0e), tanpa pemeriksaan akun atau konfigurasi produksi.
+**D3 · Draf 1 Januari 2027.** Di luar [acuan F0-08](#f0-08--akses-akun), pengamanan tambahan dan angka D3 adalah **usulan, BELUM DIPUTUSKAN**. [PRD](PRD.md) menentukan batas peran. [API](API.md) menentukan hasil yang perlu direncanakan di D4. Ini tinjauan [kode 14286ff](https://github.com/blinkihc/shortlink-okus/tree/14286ff19b528b49d3744d6eaa2ee80888b6db0e), tanpa pemeriksaan akun atau konfigurasi produksi.
 
 ## Batas kepercayaan
 
@@ -13,13 +13,35 @@
 
 [server/db.ts](../server/db.ts) memiliki `linkFilter` dengan cakupan luas bagi admin dan laporan lama dengan pilihan menyeluruh. Jangan pakai cabang tersebut untuk data baru. Periksa pemilik pada setiap baca dan tulis, termasuk riwayat, anak kampanye, pratinjau dan pencarian hasil. Jangan memperluas daftar, ekspor atau log lama dengan data privat baru. Uji akun A, B dan admin terhadap objek sendiri dan objek akun lain.
 
+## F0-08 · Akses akun
+
+**Acuan cabang uji, 2 Januari 2027.** Ikuti [sumber status, perubahan dan bukti](DATABASE.md#f0-08--status-akun). Pisahkan keputusan akses dari bukti identitas. Tetap periksa kredensial, peran, pemilik, asal permintaan, versi dan masa berlaku sesuai jalur yang digunakan.
+
+| Status dari server | Masuk biasa, sesi dan hak lama | Lupa password dan fitur pemilik baru |
+|---|---|---|
+| `active` | Lanjutkan pemeriksaan biasa. Status saja tidak memberi akses. | Periksa syarat masing-masing fitur. |
+| `inactive` | Tolak, termasuk aktivasi, sesi lama dan klaim tamu. | Tolak. |
+| `unknown` dengan `legacy_login=1` | Pertahankan hanya hak yang tadinya lolos, termasuk sesi yang masih sah dan ganti sandi biasa dengan bukti yang dipersyaratkan. | Tolak. |
+| `unknown` dengan `legacy_login=0` | Tolak akses biasa. | Tolak. |
+| Akun hilang, nilai rusak atau pemeriksaan gagal | Tolak akses privat, tanpa beralih ke tamu. | Jangan terbitkan atau konsumsi bukti. |
+
+**Aktivasi awal terpisah.** Untuk admin lokal bawaan tanpa sandi berstatus `unknown`, versi 0, tetap wajib bukti operator yang cocok, belum dipakai dan belum kedaluwarsa. Sesi terbatas hanya untuk menyelesaikan aktivasi. Periksa lagi saat menyimpan. Konsumsi bukti, simpan sandi, tetapkan `active`, nolkan pengecualian dan naikkan versi tepat sekali dalam satu transaksi. Tolak pengulangan. Perubahan status umum tidak boleh menggantikan aktivasi awal admin. Login biasa, ganti sandi biasa dan pemulihan tidak mengubah status.
+
+**Tempat pemeriksaan pada [server e4ffd01](https://github.com/blinkihc/shortlink-okus/blob/e4ffd01fa034efe887094d153c73d3427c1f8088/server/index.ts).** Periksa saat login, sesudah verifikasi sebelum klaim otomatis atau penerbitan sesi, serta saat membaca sesi cookie dan Bearer termasuk format lama. Baca ulang dari basis data pada setiap akses privat. Periksa status dan versi di transaksi penulisan termasuk klaim manual, pengaturan sandi dan mutasi admin. Terapkan juga pada akses [tautan dan statistik](../server/db.ts). Jangan ubah tujuan, pemilik atau status tautan publik karena status akun.
+
+**Kelayakan pemulihan.** Wajib `active`, penyedia `local`, tanpa `google_id`, sandi lokal sudah disetel, tidak dalam aktivasi, dan bukti kendali kotak untuk ID serta alamat terkini. Di cabang uji gunakan daftar terisolasi yang dikendalikan pembuat data. Tanpa bukti yang cocok, tahan. Jangan menerima status atau bukti kendali dari klien. Verifikasi saat permintaan, sebelum pengiriman dan saat Simpan dalam transaksi. Perubahan alamat, kendali kotak atau metode masuk membatalkan bukti lama dan menaikkan versi seperti perubahan status. Periksa versi meski akun sudah aktif kembali.
+
+**Verifikasi Full yang masih wajib.** Uji setiap baris tabel dengan sandi benar dan salah, dua pemilik, admin dan tamu. Uji sesi lama serta baru, aktivasi kedaluwarsa, perubahan saat login atau Simpan berlangsung, masukan status palsu, kegagalan baca dan migrasi ulang. Pastikan permintaan yang ditolak tidak menaikkan hak, mengklaim tautan, mengirim surat, menerbitkan token atau mengubah data akun. Untuk PRD-08 bandingkan respons publik dan waktu pada alamat sah dengan seluruh status. Jadikan kegagalan sebagai penahan tahap terkait.
+
+Rujukan untuk [pemeriksaan izin tiap permintaan](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) dan [pemulihan tanpa membocorkan akun](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html). Pengecualian akun lama merupakan keputusan khusus Osela.
+
 ## PRD-08 · Pemulihan akun
 
 ### Kelayakan dan batas email
 
-[server/index.ts](../server/index.ts) memisahkan akun bersandi dari aktivasi awal, menonaktifkan jalur masuk Google dan menerima sandi baru mulai enam karakter pada pendaftaran serta pengaturan sandi. Skema `users` yang dibaca tidak mencantumkan penanda akun nonaktif. **Sumber status aktif perlu diputuskan sebelum pemulihan dipakai.** Jangan menyamakan `links.is_active` dengan status akun.
+[server/index.ts](../server/index.ts) memisahkan akun bersandi dari aktivasi awal, menonaktifkan jalur masuk Google dan menerima sandi baru mulai enam karakter pada pendaftaran serta pengaturan sandi. Skema `users` yang dibaca tidak mencantumkan penanda akun nonaktif. Untuk cabang uji berlaku [F0-08](#f0-08--akses-akun). Jangan menyamakan `links.is_active` dengan status akun.
 
-Usulan layak hanya bila identitas lokal bersandi, status aktif terbukti dan alamat pemulihan benar-benar milik akun. Periksa saat permintaan dan Simpan. Akun tidak dikenal, status meragukan, tanpa sandi, nonaktif dan khusus Google tidak mendapat token. Jangan mengubah penyedia identitas, peran, email atau status aktif. Untuk identitas campuran tahan sampai aturan pemetaan jelas. F0 perlu memeriksa kendali alamat admin dan jalur pemulihan darurat secara terpisah, tanpa mengubah alamat admin. Jangan mengandalkan alamat bawaan sebagai bukti penerimaan surat.
+Pemulihan layak hanya bila identitas lokal bersandi, status aktif terbukti dan alamat pemulihan benar-benar milik akun. Periksa saat permintaan dan Simpan. Akun tidak dikenal, status meragukan, tanpa sandi, nonaktif dan khusus Google tidak mendapat token. Jangan mengubah penyedia identitas, peran, email atau status aktif. Untuk identitas campuran tahan sampai aturan pemetaan jelas. F0 perlu memeriksa kendali alamat admin dan jalur pemulihan darurat secara terpisah, tanpa mengubah alamat admin. Jangan mengandalkan alamat bawaan sebagai bukti penerimaan surat.
 
 | Kendali | Usulan awal untuk simulasi terisolasi |
 |---|---|
@@ -83,7 +105,7 @@ Pembacaan [server pada 66d7858](https://github.com/blinkihc/shortlink-okus/blob/
 | F0-04 · Asal permintaan | Baris 31–36 mengembalikan asal yang diajukan. Belum ada daftar asal tepercaya di fungsi ini. | Batasi ke asal uji yang sah. Periksa asal tepercaya dan asing untuk pembacaan dan mutasi berbasis cookie. Penolakan mutasi harus terbukti di server, termasuk saat permintaan sudah sampai. |
 | F0-04 · Sesi | Baris 38–90 memakai cookie atau Bearer, umur awal 30 hari dan status verifikasi. Tidak ada pembandingan versi akun. Atribut Secure bergantung pada lingkungan. | Pisahkan bahan penandatanganan antarlingkungan. Uji HTTPS, cookie khusus host, penolakan lintas lingkungan dan penolakan sesi setelah pencabutan. Jangan mencetak nilainya. |
 | F0-05 · Aktivasi | [Pembentukan admin](https://github.com/blinkihc/shortlink-okus/blob/66d785889a95c03e07456a5533171855a1e6173c/server/db.ts#L232-L248) dapat membuat akun tanpa sandi. Aktivasi harus dipisahkan dari pemulihan. | Pastikan hanya operator berwenang yang dapat menyelesaikan aktivasi awal. Jangan jadikan alur publik tanpa bukti kepemilikan sebagai jalan masuk darurat. |
-| F0-08 · Kelayakan | Tidak ada status aktif akun atau konfirmasi kendali email dalam tabel pengguna pada acuan. | Ikuti [pemetaan fiktif dan hasil simulasi](DATABASE.md#f0-08--sumber-status-untuk-data-fiktif). Hak admin tidak mengabaikan pemeriksaan status. |
+| F0-08 · Kelayakan | Tidak ada status aktif akun atau konfirmasi kendali email dalam tabel pengguna pada acuan. | Ikuti [pemetaan dan hasil simulasi lanjutan](DATABASE.md#f0-08--status-akun). Hak admin tidak mengabaikan pemeriksaan status. |
 
 ### Jalur darurat admin yang diusulkan untuk F0-05
 

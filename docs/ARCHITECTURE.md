@@ -5,6 +5,8 @@ Acuan [PRD](PRD.md), [alur](UX_FLOWS.md), [desain D2](DESIGN_SYSTEM.md) dan [uru
 
 **Status keputusan.** Bagian “Saat ini” merangkum pembacaan kode. Seluruh rancangan D3, termasuk nama, angka, urutan konflik dan kontrak baru, adalah **usulan, BELUM DIPUTUSKAN** kecuali ketentuan yang sudah tertulis di PRD. Belum ada perubahan aplikasi, tes, email, migrasi atau rilis. Rincian [penyimpanan](DATABASE.md), [kontrak layanan](API.md) dan [keamanan](SECURITY.md) dibaca bersama dokumen ini.
 
+**F0-08 · Keputusan untuk cabang uji, 2 Januari 2027.** Server membaca status dari `users.account_status`. Hanya akun lama tanpa keputusan yang dapat mempertahankan jalur masuk lama lewat penanda terpisah. Akses itu tidak membuka pemulihan atau hak baru. Lihat [pemetaan dan simulasi](DATABASE.md#f0-08--status-akun), [pemeriksaan akses](SECURITY.md#f0-08--akses-akun) dan [kontrak](API.md#aturan-bersama). Keputusan ini menggantikan usulan D3 terkait sumber status. Implementasi dan verifikasi Full masih diperlukan.
+
 ## Saat ini
 
 | Titik di kode | Yang perlu diperhitungkan |
@@ -47,7 +49,7 @@ flowchart TD
 
 Pisahkan pemulihan dari aktivasi pertama. Tampilkan balasan netral yang sama. Kirim hanya ke kotak uji bagi akun aktif bersandi yang berhak. Membuka email hanya memuat halaman mandiri. Saat Simpan, ubah sandi, konsumsi bukti sekali pakai dan batalkan seluruh sesi akun sebagai satu pekerjaan. Masuk lagi secara biasa. Jangan klaim tautan tamu saat reset.
 
-Usulan untuk pertanyaan D2 tersedia di [batas pemulihan](SECURITY.md#prd-08--pemulihan-akun). Masa berlaku 15 menit, jeda 60 detik dan sandi baru 15–128 karakter masih usulan. Ambil kebijakan dari satu konfigurasi. Sumber status aktif, kendali kotak admin dan kesiapan email nyata belum terbukti. Tahan pengiriman nyata.
+Usulan untuk pertanyaan D2 tersedia di [batas pemulihan](SECURITY.md#prd-08--pemulihan-akun). Masa berlaku 15 menit, jeda 60 detik dan sandi baru 15–128 karakter masih usulan. Ambil kebijakan dari satu konfigurasi. Untuk produksi, keputusan per akun lama, kendali kotak admin dan kesiapan email nyata belum terbukti. Tahan pengiriman nyata.
 
 ## PRD-09 · Ganti tujuan
 
@@ -92,4 +94,4 @@ Gunakan [tingkat uji PRD](PRD.md) per risiko. Minimal untuk tampilan rutin, Medi
 | 11 | Lakukan verifikasi PIN sesudah batas akhir. Coba jeda tepat saat kedaluwarsa. Pastikan halaman, header dan hitungan tidak membuka tujuan. |
 | 12 | Gagalkan penyimpanan kode ketiga, hilangkan balasan setelah penyimpanan lengkap, ulangi kunci secara bersamaan, lalu gagalkan unduhan saja. Cocokkan 3 + 2 + 1 = 6. |
 
-Keputusan untuk tinjauan sebelum implementasi meliputi sumber status akun, kebijakan email dan sandi, pemilihan kode, pengelompokan kejadian lama, batas waktu bersamaan, kombinasi versi dan nasib tautan kampanye ketika dihapus. Acara nyata, volume, biaya dan lingkungan produksi berada di luar D3.
+Keputusan untuk tinjauan sebelum implementasi meliputi kebijakan email dan sandi, pemilihan kode, pengelompokan kejadian lama, batas waktu bersamaan, kombinasi versi dan nasib tautan kampanye ketika dihapus. Acara nyata, volume, biaya dan lingkungan produksi berada di luar D3.
