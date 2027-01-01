@@ -67,3 +67,46 @@ Tambah `links.paused` (0 atau 1, awal 0), `starts_at` dan `ends_at` (keduanya ko
 | Sebelum tiap fitur | Catat versi migrasi, waktu, pemeriksaan prasyarat dan hasil. Dahulukan tambahan yang kompatibel. Periksa relasi yatim serta efek hapus lama. Periksa [foreign keys](https://www.sqlite.org/foreignkeys.html) di tiap koneksi sebelum transaksi. Kode lama memuat `CASCADE` dan `SET NULL`. Jangan mengaktifkan penghapusan berantai tanpa meninjau dampak. Hindari penanganan galat kosong saat mengubah skema. |
 | Sesudah | Bandingkan data lama dan perilaku pembaca lama serta baru. Hentikan jika ada jumlah tak terjelaskan, akun berubah hak, masa berlaku hilang atau migrasi ulang menggandakan baris. |
 | Kegagalan | Batalkan transaksi yang belum selesai. Sesudah ada tulisan baru, hentikan fitur bermasalah dan pertahankan kolom baru. Ikuti [pemulihan versi](ARCHITECTURE.md). Bila salinan harus dipakai, simpan keadaan terkini, pulihkan terpisah, rekonsiliasi tulisan sesudah cadangan dan jangan hidupkan sesi, sandi yang diganti atau bukti reset lama. Jika tidak bisa dibuktikan, tahan akses terkait. Pemulihan produksi memerlukan izin tersendiri. |
+
+## F0 · Bukti teknis untuk cabang uji
+
+Pemeriksaan terpisah oleh Juru Rancang, 1 Januari 2027 pukul 15.39 UTC. Sumber [definisi tabel dan indeks](https://github.com/blinkihc/shortlink-okus/blob/66d785889a95c03e07456a5533171855a1e6173c/server/db.ts#L75-L173), revisi `66d7858`. Bukti untuk [F0-01 sampai F0-03 dan F0-08](TESTING.md). Penetapan lulus seluruh tahap tetap mengikuti matriks D4.
+
+### Simulasi pemulihan SQLite
+
+Proses `d4-20270101-882ae8d5` memakai Python sqlite3 dengan SQLite 3.45.1, jurnal WAL, sinkronisasi NORMAL dan pemeriksaan relasi aktif. Tiga berkas baru berada di lokasi absolut terpisah dalam satu direktori sementara privat. Direktori hanya untuk pemilik, berkas hasil 0600. Aplikasi, jaringan pengiriman dan akun nyata tidak dipakai.
+
+1. Bentuk enam tabel dan sembilan indeks dari deklarasi `CREATE` pada revisi acuan. Isi tujuh akun fiktif, lima tautan termasuk tamu dan satu ber-PIN, satu kejadian klik, satu pengaturan, satu kategori dan satu bingkai. Nilai sandi hanya penanda uji acak, tidak dipakai untuk masuk.
+2. Ambil SQLite Online Backup satu halaman per langkah. Setelah halaman pertama tersalin, ketika 26 dari 27 halaman masih tersisa, simpan kejadian QR, kenaikan penghitung dan penanda baru melalui koneksi kedua dalam satu transaksi. Pastikan cadangan memuat transaksi ini.
+3. Setelah pencadangan selesai, ubah lagi penanda pada sumber untuk memastikan titik pemulihan dapat dibedakan. Coba buka tujuan baru dalam direktori yang tidak ada. Pembukaan ditolak dengan `SQLITE_CANTOPEN`. Salinan baik tetap identik secara logis. Kasus ini menguji tujuan gagal dibuka, belum menguji ruang habis di tengah penyalinan.
+4. Pulihkan cadangan ke berkas ketiga. Hitung sidik dari isi enam tabel dalam urutan di bawah, baris diurutkan menurut kolom pertama, diserialisasi sebagai JSON lalu SHA-256 dipendekkan menjadi 16 karakter heksadesimal. Nilai acak berubah pada pengulangan. Bandingkan antarhasil dalam satu proses.
+
+| Titik pembacaan | Akun | Tautan | Kejadian | Pengaturan | Kategori | Bingkai | Sidik isi |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Awal | 7 | 5 | 1 | 1 | 1 | 1 | `ed78490802fb4512` |
+| Sesudah transaksi saat penyalinan | 7 | 5 | 2 | 1 | 1 | 1 | `8e139d80011f39a0` |
+| Cadangan baik setelah percobaan gagal | 7 | 5 | 2 | 1 | 1 | 1 | `8e139d80011f39a0` |
+| Hasil pemulihan | 7 | 5 | 2 | 1 | 1 | 1 | `8e139d80011f39a0` |
+
+**Hasil simulasi.** `integrity_check` menghasilkan `ok`, `foreign_key_check` tidak menemukan pelanggaran. PIN fiktif cocok tanpa dicetak. Satu klik dan satu pindai tersimpan. Selisih terhadap sumber tepat setelah transaksi kedua adalah nol. Perubahan yang sengaja dibuat setelah pencadangan selesai tidak ikut. Waktu salin 17.31 ms dan pulih 6.818 ms untuk sampel kecil ini saja. Semua berkas uji sementara sudah dibersihkan.
+
+**Batas bukti.** Tidak menguji volume server, login sesudah pemulihan atau data produksi. Riwayat tujuan, jadwal dan kelompok belum terdapat di skema acuan. Ulangi pemeriksaan saat tabel itu tersedia. Hasil ini tidak menyatakan semua kemungkinan tulisan serentak selalu tercakup. Catat titik akhir dan cocokkan transaksi terakhir pada setiap pemulihan.
+
+### F0-08 · Sumber status untuk data fiktif
+
+Pemeriksaan kolom `users` pada salinan membuktikan tidak ada `account_status`, `is_active`, `auth_version` atau `email_verified_at`. Definisi peran dan keberadaan sandi tidak cukup untuk menetapkan status. Tabel `links` menyimpan status tautan saja.
+
+Untuk pemeriksaan data lokal, gunakan **daftar akun fiktif D4 yang diberi status eksplisit oleh pembuat data uji**. Salin status lewat ID internal dalam proses yang sama. Sumber ini tidak berlaku di luar lingkungan uji. Saya menyimulasikannya dengan relasi sementara berisi ID unik, status dan penanda kendali kotak fiktif. Tidak ada perubahan permanen pada tabel akun. Jangan membaca penanda kelayakan dari permintaan pengguna.
+
+| Kasus | Pemetaan uji | Layak menerima bukti pemulihan dalam simulasi |
+|---|---|---|
+| A, B, ADM | Lokal aktif, bersandi, kotak uji dikuasai | Ya |
+| NON | Lokal nonaktif meski memiliki penanda sandi | Tidak |
+| GGL | Khusus Google, tanpa sandi lokal | Tidak |
+| AKT | Aktivasi awal, tanpa sandi | Tidak |
+| UNMAPPED | Memiliki penanda sandi, tidak ada keputusan status | Tidak |
+| AS | Tidak memiliki baris akun | Tidak ada penerima |
+
+Ambil irisan akun yang punya pemetaan aktif, kendali kotak terkonfirmasi, penyedia lokal, tanpa identitas Google dan memiliki penanda sandi. Hasil awal tepat A, B dan ADM. Sesudah A dinonaktifkan dan konfirmasi kotak B dicabut di relasi sementara, hanya ADM memenuhi syarat. Sidik isi enam tabel utama tetap sama. Ini pemeriksaan aturan data, belum pengujian API, surat atau sesi.
+
+**Untuk implementasi di branch.** Gunakan status `active`, `inactive` dan `unknown` dari sumber server yang berwenang. Akun lama tanpa pemetaan menjadi `unknown` untuk pemulihan. Kendali kotak yang belum terbukti juga menahan pemulihan. Jangan mengaktifkan akun atau menonaktifkan massal login lama saat menambah kolom. Periksa kembali saat Simpan, termasuk bila status berubah sesudah permintaan. Di luar data fiktif, asal status dan kendali kotak belum terbukti. Jangan memindahkan daftar uji ke produksi atau menganggap F0-08 lulus dari simulasi ini saja.

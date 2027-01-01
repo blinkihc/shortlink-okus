@@ -73,3 +73,24 @@ Kunci percobaan ulang tidak menggantikan sesi. Batasi pada pemilik, cocokkan isi
 Catat revisi, lingkungan terpisah, waktu acuan, peran fiktif, tindakan, status dan hasil yang diharapkan. Samarkan isi email, alamat, PIN, cookie, token, kunci percobaan dan tujuan sensitif termasuk di keluaran pemeriksaan otomatis. Log aplikasi, perantara dan layanan surat hanya boleh berisi kategori hasil, waktu dan nomor korelasi buram. Periksa batas kebijakan log lama yang hanya menyaring bagian kueri.
 
 **Tahan kelulusan** bila ada surat keluar dari lingkungan uji, kebocoran status akun, sesi lama masih sah, akses lintas pemilik, angka salah, kode ganda, perubahan sebagian, tautan tertutup terbuka atau simulasi pemulihan tidak meyakinkan. Saat pemulihan versi, pertahankan pemeriksaan sesi, PIN dan waktu. Jangan kembalikan cadangan langsung ke layanan aktif. Lihat [langkah pemulihan](ARCHITECTURE.md).
+
+## F0 · Pemeriksaan akses dan pemulihan darurat
+
+Pembacaan [server pada 66d7858](https://github.com/blinkihc/shortlink-okus/blob/66d785889a95c03e07456a5533171855a1e6173c/server/index.ts) untuk F0-04, F0-05 dan F0-08. Temuan kode berikut perlu ditutup di branch dan diverifikasi oleh penguji. Tidak ada pemeriksaan rahasia, akun nyata atau konfigurasi server aktif.
+
+| Pemeriksaan | Temuan pada acuan | Bukti yang diperlukan |
+|---|---|---|
+| F0-04 · Asal permintaan | Baris 31–36 mengembalikan asal yang diajukan. Belum ada daftar asal tepercaya di fungsi ini. | Batasi ke asal uji yang sah. Periksa asal tepercaya dan asing untuk pembacaan dan mutasi berbasis cookie. Penolakan mutasi harus terbukti di server, termasuk saat permintaan sudah sampai. |
+| F0-04 · Sesi | Baris 38–90 memakai cookie atau Bearer, umur awal 30 hari dan status verifikasi. Tidak ada pembandingan versi akun. Atribut Secure bergantung pada lingkungan. | Pisahkan bahan penandatanganan antarlingkungan. Uji HTTPS, cookie khusus host, penolakan lintas lingkungan dan penolakan sesi setelah pencabutan. Jangan mencetak nilainya. |
+| F0-05 · Aktivasi | [Pembentukan admin](https://github.com/blinkihc/shortlink-okus/blob/66d785889a95c03e07456a5533171855a1e6173c/server/db.ts#L232-L248) dapat membuat akun tanpa sandi. Aktivasi harus dipisahkan dari pemulihan. | Pastikan hanya operator berwenang yang dapat menyelesaikan aktivasi awal. Jangan jadikan alur publik tanpa bukti kepemilikan sebagai jalan masuk darurat. |
+| F0-08 · Kelayakan | Tidak ada status aktif akun atau konfirmasi kendali email dalam tabel pengguna pada acuan. | Ikuti [pemetaan fiktif dan hasil simulasi](DATABASE.md#f0-08--sumber-status-untuk-data-fiktif). Hak admin tidak mengabaikan pemeriksaan status. |
+
+### Jalur darurat admin yang diusulkan untuk F0-05
+
+1. Operator server mencatat insiden dengan nomor korelasi dan memeriksa bukti kendali akun melalui saluran pemilik yang sebelumnya sudah terverifikasi. Alamat yang kebetulan ada di tabel tidak cukup. Bila bukti tidak tersedia, hentikan pemulihan berhak tinggi. Jangan memberi staf akses melalui akun orang lain.
+2. Jika pemilik masih menguasai kotak terverifikasi dan pemulihan biasa sudah tersedia, gunakan jalur biasa dengan semua batasnya. Jika tidak, eskalasi ke pemilik melalui jalur terpisah. Untuk tindakan nyata perlu izin pemilik atas tindakan itu dan salinan yang sudah teruji. Jangan mengganti email admin, menghapus sandi, membuat admin kedua atau mengaktifkan akun sebagai jalan pintas.
+3. Jika belum ada sarana pemulihan operator yang sah, tetap tutup jalur darurat. Ketika tersedia, batasi bukti ke satu tindakan dan satu akun, cabut sesi serta bukti lama, lalu periksa masuk kembali dan hak akun lain. Catat hanya waktu, peran pemeriksa, keputusan dan hasil. Jangan menyertakan isian rahasia.
+
+### Batas simulasi untuk 08
+
+Gunakan satu profil uji yang dapat diganti untuk formulir, pesan lokal dan pemeriksaan server. Angka usulan di atas menjadi data batas untuk rencana uji, bukan kuota layanan nyata. Periksa jeda tepat 59 dan 60 detik serta kedaluwarsa tepat 899 dan 900 detik. Periksa permintaan ke-3 dan ke-4 per alamat, ke-20 dan ke-21 per sumber, penyimpanan ke-10 dan ke-11 serta surat ke-30 dan ke-31 per jam, ke-100 dan ke-101 per 24 jam. Pisahkan skenario agar satu batas tidak menutupi batas lain. Pembatas alamat mempertahankan respons netral. Jangan mengirim pesan nyata. Tidak ada permintaan email atau penggantian sandi dalam pemeriksaan F0 ini.
