@@ -1,3 +1,4 @@
+successfully downloaded text file (SHA: 64155ad95b47ee221dfb23c61243c673b52c3504)
 # Urutan kerja Osela
 [PRD](PRD.md) · [Alur](UX_FLOWS.md) · [Desain](DESIGN_SYSTEM.md) · [Arsitektur](ARCHITECTURE.md) · [Rencana uji](TESTING.md)
 
@@ -6,6 +7,8 @@
 D1–D4 selesai disusun pada 724b8d2. Pemilik mengarahkan pelaksanaan tugas sesuai pembagian. Gunakan acuan tersebut untuk pengerjaan dan pengujian di branch pengembangan dengan data terpisah. Usulan angka dan batas layanan tetap perlu dibuktikan.
 
 Tahap aktif F0, menunggu bukti. Syahbandar mencatat kondisi layanan dan pengalihan serta kesiapan cadangan tanpa membuka data pribadi. Juru Jaga memeriksa pemulihan terisolasi dan mencatat hasil per butir. Bedakan simulasi dengan bukti produksi.
+
+Bukti Syahbandar untuk F0 ada di [laporan_f0_syahbandar.md](laporan_f0_syahbandar.md): layanan dan pengalihan normal, CORS masih terbuka, header keamanan belum ada, TLS minimum 1.0, dan pengambilan cadangan tertahan karena belum ada jalan masuk ke server C.
 
 Saat bukti memenuhi kriteria, langsung lanjut ke tahap berikutnya tanpa menunggu instruksi ulang. Jika gagal, pemilik tugas memperbaiki lalu menyerahkan bukti ulang. Jika tertahan, catat penyebab dan lanjutkan bagian yang tidak bergantung padanya. Untuk F1 buktikan batas hari WIB sebelum mengubah rumus.
 
