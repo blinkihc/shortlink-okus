@@ -167,7 +167,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     const retry = get().phase === 'logout-failed';
-    const headers = credentials();
+    const headers = { ...credentials(), 'Content-Type': 'application/json' };
     set(boundary('checking'));
     if (typeof window !== 'undefined') {
       localStorage.setItem(logoutMarker, '1');
@@ -234,6 +234,27 @@ export function checkAccess(res: Response, current: () => boolean) {
     return false;
   }
   return true;
+}
+
+// Saat kembali ke tab, pertahankan formulir bila sesi tidak berubah.
+export async function recheckSession() {
+  const { user, phase, isLoading, mustSetPassword } = useAuthStore.getState();
+  if (!user || phase !== 'ready' || isLoading) return;
+  const current = sessionGuard();
+  try {
+    const res = await fetch('/api/auth/me', {
+      credentials: 'include', headers: credentials(), cache: 'no-store', signal: AbortSignal.timeout(10000)
+    });
+    if (!checkAccess(res, current) || !res.ok) return;
+    const data = await res.json();
+    if (!current()) return;
+    if (!data.user) expireSession();
+    else if (data.user.id !== user.id || data.user.role !== user.role || !!data.user.mustSetPassword !== mustSetPassword) {
+      await useAuthStore.getState().initAuth();
+    }
+  } catch {
+    // Koneksi terputus bukan bukti pencabutan. Permintaan privat tetap diperiksa server.
+  }
 }
 
 // Waktu kedaluwarsa hanya untuk menutup layar. Server tetap menentukan hak akses.

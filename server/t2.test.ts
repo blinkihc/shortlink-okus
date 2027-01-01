@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { sign, verify } from 'hono/jwt';
-import { app, createTestSession, db, linkRepo, userRepo } from './testApp';
+import { app, prepareActivation, createTestSession, db, linkRepo, userRepo } from './testApp';
 
 const actors: Record<string, Record<string, string>> = {
   none: {}, g: { 'x-guest-token': crypto.randomUUID() }, h: { 'x-guest-token': crypto.randomUUID() },
@@ -12,7 +12,7 @@ const history = '/api/events';
 async function request(who: string, path: string, body?: object) {
   return app.fetch(new Request('https://qa.invalid' + path, {
     method: path === reset || body ? 'POST' : 'GET', redirect: 'manual',
-    headers: { ...actors[who], 'Content-Type': 'application/json' },
+    headers: { Origin: 'https://qa.invalid', ...actors[who], 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   }));
 }
@@ -183,12 +183,13 @@ const email = () => userRepo.findById(users.admin)!.email;
 
 async function twoSessions() {
   db.run('UPDATE users SET password_hash = NULL WHERE id = ?', [users.admin]);
+  const proof = await prepareActivation(users.admin);
   const now = Date.now;
   const time = now();
   try {
     Date.now = () => time;
     for (const who of ['s1', 's2']) {
-      const res = await request('none', login, { email: email(), password: '' });
+      const res = await request('none', login, { email: email(), password: proof });
       expect(res.status).toBe(200);
       actors[who] = { Cookie: res.headers.get('set-cookie')!.split(';')[0] };
     }
@@ -315,7 +316,9 @@ for (const mode of ['cookie', 'header']) {
     for (const who of ['s1', 's2', 'legacy']) await denied(who);
     const nextPassword = crypto.randomUUID();
     expect((await request('fresh1', setPassword, { password: nextPassword })).status).toBe(200);
-    expect((await request('none', login, { email: email(), password: nextPassword })).status).toBe(200);
+    await denied('fresh1');
+    await denied('fresh2');
+    actors.fresh2 = transport(await issuedCookie(await request('none', login, { email: email(), password: nextPassword })));
     await globalAccess('fresh2');
     db.run("UPDATE users SET role = 'user' WHERE id = ?", [users.admin]);
     for (const who of ['s1', 's2', 'legacy']) await denied(who);

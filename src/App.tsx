@@ -4,7 +4,7 @@ import { Check, AlertCircle } from 'lucide-react';
 import { Navigation } from './components/common/Navigation';
 import { clearQrMarker, readQrMarker, useLinkStore, watchLinkDeletions } from './stores/useLinkStore';
 import { useThemeStore } from './stores/useThemeStore';
-import { useAuthStore, watchSessionExpiry } from './stores/useAuthStore';
+import { recheckSession, useAuthStore, watchSessionExpiry } from './stores/useAuthStore';
 import './components/shortener/home.css';
 import { guestActiveLink } from './components/shortener/destination';
 import { LinkArt } from './components/shortener/LinkArt';
@@ -72,9 +72,14 @@ export function App() {
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted) void initAuth();
     };
+    const visible = () => {
+      if (document.visibilityState === 'visible') void recheckSession();
+    };
+    document.addEventListener('visibilitychange', visible);
     window.addEventListener('storage', sync);
     window.addEventListener('pageshow', restore);
     return () => {
+      document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('storage', sync);
       window.removeEventListener('pageshow', restore);
     };

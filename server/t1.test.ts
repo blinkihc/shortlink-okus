@@ -15,7 +15,7 @@ const links = '/api/links';
 async function call(who: string, path = links, method = 'GET', body?: object) {
   const form = body instanceof URLSearchParams;
   const r = await app.fetch(new Request('https://qa.invalid' + path, {
-    method, headers: { ...(form ? {} : { 'Content-Type': 'application/json' }), ...actors[who] },
+    method, headers: { Origin: 'https://qa.invalid', ...(form ? {} : { 'Content-Type': 'application/json' }), ...actors[who] },
     body: form ? body : JSON.stringify(body), redirect: 'manual'
   }));
   const text = await r.text();

@@ -17,19 +17,45 @@ import {
   type UserRecord 
 } from './db';
 
-// Inisialisasi basis data SQLite persisten saat peladen mulai berjalan
-initDatabase();
-linkRepo.cleanupExpiredGuestLinks();
-
 const app = new Hono();
 const PORT = Number(process.env.PORT) || 8080;
 const DOMAIN = process.env.VITE_APP_DOMAIN || 'osela.id';
-const JWT_SECRET = process.env.JWT_SECRET || 'okus-secret-key-super-secure-neo-pop-2026';
+const env = (process.env.NODE_ENV || process.env.APP_ENV || 'development').toLowerCase();
+const local = env === 'development' || env === 'test';
+const origin = process.env.APP_ORIGIN || (local ? 'http://localhost:5173' : `https://${DOMAIN}`);
+const url = new URL(origin);
+const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+if (url.origin !== origin || (url.protocol !== 'https:' && !(local && loopback && url.protocol === 'http:'))) {
+  throw new Error('APP_ORIGIN harus berupa asal HTTPS tepercaya.');
+}
+const JWT_SECRET = process.env.JWT_SECRET || (local && loopback ? crypto.randomUUID() : '');
+if (JWT_SECRET.trim().length < 32 || /ganti|change[_-]?me|secret/i.test(JWT_SECRET)) {
+  throw new Error('Konfigurasi kunci sesi belum siap.');
+}
+
+initDatabase();
+linkRepo.cleanupExpiredGuestLinks();
+
 const COOKIE_NAME = 'auth_token';
 
 app.use('*', logger(line => console.log(line.replace(/\?\S*/g, ''))));
+app.use('/api/*', async (c, next) => {
+  c.header('Cache-Control', 'private, no-store');
+  const from = c.req.header('Origin');
+  const write = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
+  const cookie = getCookie(c, COOKIE_NAME) !== undefined;
+  // JSON memerlukan preflight lintas asal. Jangan menerima formulir sederhana sebagai JSON.
+  if ((from !== undefined && from !== origin) ||
+      (write && cookie && !from) ||
+      (write && (cookie || from) && c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')) {
+    return c.json({ success: false, message: 'Permintaan ditolak.' }, 403);
+  }
+  // Hono menyimpan isi permintaan. Tunggu unggahan selesai sebelum membaca versi sesi.
+  if (write && (cookie || c.req.header('Authorization'))) await c.req.text();
+  await next();
+});
 app.use('/api/*', cors({
-  origin: (origin) => origin || '*',
+  origin,
   credentials: true,
   allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization', 'x-guest-token']
@@ -39,15 +65,19 @@ const sessionLifetime = 60 * 60 * 24 * 30;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 async function issueSession(c: Context, user: UserRecord, verification: 'pending' | 'verified',
-  exp = nowSeconds() + sessionLifetime) {
+  exp = nowSeconds() + sessionLifetime, activationId?: string) {
   const token = await sign({
     id: user.id, email: user.email, role: user.role, name: user.name,
-    exp, jti: crypto.randomUUID(), verification
+    exp, jti: crypto.randomUUID(), verification, auth_version: user.auth_version, aud: origin, activationId
   }, JWT_SECRET);
+  const current = userRepo.findById(user.id);
+  if (!current || current.auth_version !== user.auth_version || current.role !== user.role) {
+    throw new Error('Sesi berubah.');
+  }
   const maxAge = exp - nowSeconds();
   if (maxAge <= 0) throw new Error('Sesi berakhir.');
   setCookie(c, COOKIE_NAME, token, {
-    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'Lax', path: '/', maxAge
+    httpOnly: true, secure: url.protocol === 'https:', sameSite: 'Lax', path: '/', maxAge
   });
   return token;
 }
@@ -63,7 +93,11 @@ async function readSession(c: Context) {
     const payload = await verify(token, JWT_SECRET, 'HS256');
     if (typeof payload.id !== 'string' || typeof payload.exp !== 'number') return null;
     const user = userRepo.findById(payload.id);
-    return user ? { user, payload, exp: payload.exp } : null;
+    if (!user || (user.role === 'admin' && payload.role !== 'admin')) return null;
+    if (payload.auth_version === undefined) {
+      if (user.auth_version !== 0 || payload.verification === 'pending') return null;
+    } else if (payload.auth_version !== user.auth_version || payload.aud !== origin) return null;
+    return { user, payload, exp: payload.exp };
   } catch {
     return null;
   }
@@ -74,8 +108,9 @@ async function accountSession(c: Context) {
   if (!session) return null;
   const { user, payload, exp } = session;
   if (typeof payload.jti === 'string' && payload.jti) {
-    if (payload.verification === 'pending' && !user.password_hash) {
-      return { user, exp, proof: 'pending' as const };
+    if (payload.verification === 'pending' && user.role === 'admin' && !user.password_hash &&
+        typeof payload.activationId === 'string' && userRepo.activation(user.id)?.activation_id === payload.activationId) {
+      return { user, exp, proof: 'pending' as const, activationId: payload.activationId };
     }
     if (payload.verification === 'verified' && user.password_hash) {
       return { user, exp, proof: 'verified' as const };
@@ -231,30 +266,26 @@ app.post('/api/auth/login', async (c) => {
       return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
     }
 
-    // Periksa apakah akun belum memiliki kata sandi (misalnya admin inisialisasi awal)
-    const passwordHash = user.password_hash;
-    const isUnsetPassword = !passwordHash;
-    if (isUnsetPassword) {
-      // Jika akun belum bersandi, hanya izinkan jika kata sandi dikosongkan untuk aktivasi
-      if (password && password.trim() !== '') {
-        return c.json({ success: false, message: 'Akun ini belum memiliki kata sandi. Kosongkan kolom kata sandi untuk aktivasi awal.' }, 400);
-      }
-    } else {
-      if (!password) {
-        return c.json({ success: false, message: 'Kata sandi wajib diisi.' }, 400);
-      }
-      const isMatch = await Bun.password.verify(password, passwordHash);
-      if (!isMatch) {
-        return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
-      }
+    const isUnsetPassword = !user.password_hash;
+    if (!isUnsetPassword && !password) {
+      return c.json({ success: false, message: 'Kata sandi wajib diisi.' }, 400);
     }
-
-    // Klaim otomatis tautan tamu jika ada
-    if (guestToken) {
-      linkRepo.claimGuestLinks(guestToken, user.id);
+    const activation = isUnsetPassword && user.role === 'admin' && user.auth_version === 0
+      ? userRepo.activation(user.id) : null;
+    const hash = user.password_hash || activation?.proof_hash;
+    if (!hash || !password || !await Bun.password.verify(password, hash)) {
+      return c.json({ success: false, message: 'Kombinasi surel atau kata sandi salah.' }, 401);
     }
+    const current = userRepo.findById(user.id);
+    if (!current || current.auth_version !== user.auth_version || current.password_hash !== user.password_hash ||
+        current.role !== user.role || (activation && userRepo.activation(user.id)?.activation_id !== activation.activation_id)) {
+      return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
+    }
+    if (guestToken && !isUnsetPassword) linkRepo.claimGuestLinks(guestToken, user.id);
 
-    const token = await issueSession(c, user, isUnsetPassword ? 'pending' : 'verified');
+    const token = activation
+      ? await issueSession(c, user, 'pending', Math.min(activation.expires_at, nowSeconds() + sessionLifetime), activation.activation_id)
+      : await issueSession(c, user, 'verified');
 
     return c.json({
       success: true,
@@ -322,7 +353,7 @@ app.post('/api/auth/set-password', async (c) => {
   try {
     const session = await accountSession(c);
     if (!session) return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
-    const { user, proof, exp } = session;
+    const { user, activationId, exp } = session;
 
     const body = await c.req.json();
     const newPassword = String(body.password || '');
@@ -333,17 +364,15 @@ app.post('/api/auth/set-password', async (c) => {
 
     const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'argon2id' });
     // Bandingkan sandi saat dibaca dan saat ditulis agar aktivasi hanya bisa menang sekali.
-    if (exp <= nowSeconds() || !userRepo.setPassword(user.id, passwordHash, user.password_hash)) {
+    if (exp <= nowSeconds() || !userRepo.setPassword(user, passwordHash, activationId)) {
       return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
     }
 
-    let token: string | undefined;
-    if (proof === 'pending') {
-      try {
-        token = await issueSession(c, user, 'verified', exp);
-      } catch {
-        return c.json({ success: false, message: 'Kata sandi tersimpan. Silakan masuk ulang.' }, 401);
-      }
+    let token: string;
+    try {
+      token = await issueSession(c, { ...user, auth_version: user.auth_version + 1 }, 'verified', exp);
+    } catch {
+      return c.json({ success: false, message: 'Kata sandi tersimpan. Silakan masuk ulang.' }, 401);
     }
 
     return c.json({

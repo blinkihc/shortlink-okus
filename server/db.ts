@@ -39,6 +39,7 @@ export interface UserRecord {
   id: string;
   email: string;
   password_hash: string | null;
+  auth_version: number;
   name: string;
   avatar_url: string | null;
   role: 'admin' | 'user';
@@ -86,6 +87,18 @@ export function initDatabase() {
       updated_at TEXT NOT NULL
     );
   `);
+
+  // Versi nol mempertahankan akun lama sampai pencabutan pertama.
+  if (!db.query("SELECT 1 FROM pragma_table_info('users') WHERE name='auth_version'").get()) {
+    db.run('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0');
+  }
+  // Tidak ada penerbit publik. Tanpa bukti yang disiapkan operator, aktivasi tertutup.
+  db.run(`CREATE TABLE IF NOT EXISTS admin_activations (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    activation_id TEXT UNIQUE NOT NULL,
+    proof_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`);
 
   // 2. Skema Tabel Tautan (links)
   db.run(`
@@ -185,7 +198,7 @@ export function initDatabase() {
 
   if (!isProductionOrStaging) {
     const countRow = db.query('SELECT COUNT(*) as count FROM links').get() as { count: number };
-    if (countRow.count === 0) {
+    if (countRow.count === 0 && db.query("SELECT 1 FROM users WHERE id='usr-admin-ucup' AND role='admin'").get()) {
       seedInitialLinks();
     }
   }
@@ -411,18 +424,25 @@ export const userRepo = {
     return (db.query('SELECT * FROM users WHERE google_id = ?').get(googleId) as UserRecord) || null;
   },
 
-  getAllUsers: (): Omit<UserRecord, 'password_hash'>[] => {
+  getAllUsers: (): Omit<UserRecord, 'password_hash' | 'auth_version'>[] => {
     return db.query('SELECT id, email, name, avatar_url, role, auth_provider, google_id, created_at, updated_at FROM users ORDER BY created_at DESC').all() as any[];
   },
 
-  setPassword: (id: string, passwordHash: string, previousHash: string | null): boolean => {
-    const now = new Date().toISOString();
+  activation: (id: string) => db.query(
+    'SELECT activation_id, proof_hash, expires_at FROM admin_activations WHERE user_id = ? AND expires_at > unixepoch()'
+  ).get(id) as { activation_id: string; proof_hash: string; expires_at: number } | null,
+
+  setPassword: db.transaction((user: UserRecord, passwordHash: string, activationId?: string): boolean => {
+    if (!user.password_hash && (!activationId || user.role !== 'admin' ||
+        userRepo.activation(user.id)?.activation_id !== activationId)) return false;
     const result = db.run(
-      'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash IS ?',
-      [passwordHash, now, id, previousHash]
+      `UPDATE users SET password_hash = ?, updated_at = ?, auth_version = auth_version + 1
+       WHERE id = ? AND password_hash IS ? AND auth_version = ? AND role = ?`,
+      [passwordHash, new Date().toISOString(), user.id, user.password_hash, user.auth_version, user.role]
     );
+    if (result.changes) db.run('DELETE FROM admin_activations WHERE user_id = ?', [user.id]);
     return result.changes > 0;
-  }
+  })
 };
 
 export type LinkScope =

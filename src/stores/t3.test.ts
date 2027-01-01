@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
-import { useAuthStore as auth } from './useAuthStore';
+import { recheckSession, useAuthStore as auth } from './useAuthStore';
 import { useLinkStore as links } from './useLinkStore';
 import { useAdminStore as admin } from './useAdminStore';
 import { useAnalyticsStore as stats } from './useAnalyticsStore';
@@ -182,4 +182,20 @@ test('T3 invalid guest credentials clear the collection while a quota denial pre
   await links.getState().initializeStore();
   expect(auth.getState().phase).toBe('expired');
   expect(links.getState()).toMatchObject({ links: [], qrActiveUrl: '', toastMessage: null });
+});
+
+test('F0-04 tab aktif menutup data sesi yang dicabut dan mengabaikan balasan untuk akun lama', async () => {
+  auth.setState({ user: a, phase: 'ready' });
+  const old = delay();
+  mock.mockReturnValueOnce(old.promise);
+  const checking = recheckSession();
+  auth.setState({ user: b, phase: 'ready' });
+  old.finish(new Response(null, { status: 401 }));
+  await checking;
+  expect(auth.getState().user).toEqual(b);
+  links.setState({ qrActiveUrl: 'private' });
+  mock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await recheckSession();
+  expect(auth.getState()).toMatchObject({ phase: 'expired', user: null });
+  expect(links.getState().qrActiveUrl).toBe('');
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { app, db, createTestSession, userRepo, initDatabase, linkRepo } from './testApp';
+import { app, prepareActivation, db, createTestSession, userRepo, initDatabase, linkRepo } from './testApp';
 
 describe('SnipLink Centralized Backend & Database Tests', () => {
   beforeEach(() => {
@@ -237,19 +237,19 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
       expect(body.user.email).toBe(testEmail);
     });
 
-    it('should allow admin first-login with empty password and require setting new password', async () => {
+    it('should require operator proof for admin first-login and require setting new password', async () => {
       const adminEmail = crypto.randomUUID() + '@qa.invalid';
-      userRepo.create({ email: adminEmail, name: 'Admin Uji', role: 'admin' });
+      const admin = userRepo.create({ email: adminEmail, name: 'Admin Uji', role: 'admin' });
 
-      // Login dengan kata sandi kosong
-      const loginRes = await app.fetch(new Request('http://localhost/api/auth/login', {
+      const login = (password: string) => app.fetch(new Request('http://localhost/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: adminEmail,
-          password: ''
-        })
+        body: JSON.stringify({ email: adminEmail, password })
       }));
+      expect((await login('')).status).toBe(401);
+      const proof = await prepareActivation(admin.id);
+      expect((await login(crypto.randomUUID())).status).toBe(401);
+      const loginRes = await login(proof);
 
       expect(loginRes.status).toBe(200);
       const loginBody = await loginRes.json();
@@ -274,7 +274,7 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
       expect(shortRes.status).toBe(400);
 
       // Set password baru yang valid
-      const newAdminPassword = 'superAdminSecret2026';
+      const newAdminPassword = crypto.randomUUID();
       const setRes = await app.fetch(new Request('http://localhost/api/auth/set-password', {
         method: 'POST',
         headers: {
@@ -287,6 +287,8 @@ describe('SnipLink Centralized Backend & Database Tests', () => {
       const setBody = await setRes.json();
       expect(setBody.success).toBe(true);
       expect(setBody.user.mustSetPassword).toBe(false);
+      expect((await login(proof)).status).toBe(401);
+      expect(userRepo.activation(admin.id) === null).toBe(true);
 
       // Login lagi tanpa kata sandi -> sekarang harus ditolak (400 atau 401)
       const rejectedRes = await app.fetch(new Request('http://localhost/api/auth/login', {

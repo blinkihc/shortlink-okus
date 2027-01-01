@@ -53,7 +53,7 @@ function AuthForm() {
         <input id="auth-email" name="email" required type="email" autoComplete="email" data-initial />
       </div>
       <PasswordField key={authModalTab} id="password" label="Kata sandi" create={signup}
-        hint={signup ? 'Minimal 6 karakter.' : 'Kosongkan hanya untuk aktivasi awal.'} />
+        hint={signup ? 'Minimal 6 karakter.' : 'Masukkan kata sandi akunmu.'} />
       <button className="account-primary" disabled={isLoading} type="submit">{isLoading ? 'Memproses…' : title}</button>
     </form>
   </AccountDialog>;

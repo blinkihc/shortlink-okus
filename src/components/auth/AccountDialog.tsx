@@ -41,7 +41,7 @@ export function PasswordField({ id, label, create = false, hint }: {
   return <div>
     <label htmlFor={id}>{label}</label>
     <div className="secret-field">
-      <input name={id} id={id} type={visible ? 'text' : 'password'} required={create}
+      <input name={id} id={id} type={visible ? 'text' : 'password'} required
         autoComplete={create ? 'new-password' : 'current-password'} minLength={create ? 6 : undefined}
         aria-describedby={hint ? id + '-hint' : undefined} />
       <button type="button" className="account-icon" aria-label={(visible ? 'Sembunyikan ' : 'Lihat ') + label.toLowerCase()}
