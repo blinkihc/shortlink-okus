@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, it, setSystemTime } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { ClickEvent } from '../types';
+import { BarChart } from '../components/analytics/BarChart';
 import { useAnalyticsStore } from './useAnalyticsStore';
 
 // Uji batas hari WIB untuk grafik 7 hari. Waktu dibekukan, data fiktif.
@@ -100,6 +103,18 @@ describe('F1 batas hari WIB', () => {
     ]);
     expect(days.map(d => d.day)).toEqual(['Jum', 'Sab', 'Min', 'Sen', 'Sel', 'Rab', 'Kam']);
     expect(days.every(d => d.clicks === 0 && d.scans === 0)).toBe(true);
+  });
+
+  it('grafik dan tabel menampilkan batas 00.00 WIB dengan label benar', () => {
+    const days = statsAt('2027-01-06T17:00:00.000Z', aroundBoundaries);
+    const html = renderToStaticMarkup(createElement(BarChart, { data: days }));
+    expect(html).toContain('7 hari terakhir');
+    expect(html).toContain('aria-label="Rab, 2 klik, 0 pindai"');
+    expect(html).toContain('aria-label="Kam, 2 klik, 2 pindai"');
+    expect(html).toContain('<th scope="row">Rab</th><td>2</td><td>0</td>');
+    expect(html).toContain('<th scope="row">Kam</th><td>2</td><td>2</td>');
+    expect(html).toContain('7 Jan');
+    expect(html.match(/<th scope="row">/g)).toHaveLength(7);
   });
 
   it('kejadian di luar jendela tidak dihitung', () => {
