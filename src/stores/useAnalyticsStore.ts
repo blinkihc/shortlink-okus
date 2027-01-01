@@ -29,6 +29,7 @@ export interface OsMetric {
 interface AnalyticsStoreState {
   events: ClickEvent[];
   isLoading: boolean;
+  status: 'idle' | 'ready' | 'failed';
 
   // Actions
   initializeAnalytics: () => Promise<void>;
@@ -59,19 +60,25 @@ export const INITIAL_EVENTS: ClickEvent[] = [];
 export const useAnalyticsStore = create<AnalyticsStoreState>((set, get) => ({
   events: [],
   isLoading: false,
+  status: 'idle',
 
   initializeAnalytics: async () => {
+    if (get().isLoading) return;
     const current = sessionGuard();
+    set({ isLoading: true });
     try {
       const token = getAuthToken();
       const res = await fetch('/api/events', {
-        cache: 'no-store', headers: token ? { Authorization: `Bearer ${token}` } : {}
+        cache: 'no-store', signal: AbortSignal.timeout(10000), headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
       if (!checkAccess(res, current)) return;
       const body = res.ok ? await res.json() : null;
-      if (current()) set({ events: body?.success && Array.isArray(body.data) ? body.data : [] });
+      if (!body?.success || !Array.isArray(body.data)) throw new Error();
+      if (current()) set({ events: body.data, status: 'ready' });
     } catch {
-      if (current()) set({ events: [] });
+      if (current()) set({ status: 'failed' });
+    } finally {
+      if (current()) set({ isLoading: false });
     }
   },
 

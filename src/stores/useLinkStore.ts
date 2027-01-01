@@ -26,8 +26,8 @@ interface LinkStoreState {
     pinCode?: string;
     qrConfig?: QrStudioConfig;
   }) => Promise<LinkItem>;
-  togglePin: (id: string) => Promise<void>;
-  deleteLink: (id: string) => Promise<void>;
+  togglePin: (id: string) => Promise<boolean>;
+  deleteLink: (id: string) => Promise<boolean>;
   incrementClicks: (id: string) => Promise<void>;
   incrementScans: (id: string) => Promise<void>;
   setActiveTab: (tab: TabType) => void;
@@ -316,9 +316,10 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
     const current = sessionGuard();
     try {
       const updated = await changeLink('PATCH', id);
-      if (!current()) return;
+      if (!current()) return false;
       set({ links: get().links.map(l => l.id === id ? updated : l) });
-    } catch { /* Pesan ditangani oleh changeLink. */ }
+      return true;
+    } catch { return false; }
   },
 
   deleteLink: async (id) => {
@@ -326,10 +327,11 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
     const deletedUrl = get().links.find(link => link.id === id)?.shortUrl;
     try {
       await changeLink('DELETE', id);
-      if (!current()) return;
+      if (!current()) return false;
       applyDeletion(id, deletedUrl, true);
       get().showToast('Tautan berhasil dihapus.');
-    } catch { /* Pesan ditangani oleh changeLink. */ }
+      return true;
+    } catch { return false; }
   },
 
   incrementClicks: async (id: string) => {
