@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useLinkStore } from '../../stores/useLinkStore';
+import { useAdminStore } from '../../stores/useAdminStore';
 import { useThemeStore } from '../../stores/useThemeStore';
 
 interface ProfileDashboardProps {
@@ -30,6 +31,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
 }) => {
   const { user, openAuthModal, openLogoutConfirm } = useAuthStore();
   const { links, setActiveTab } = useLinkStore();
+  const { guestLinkExpiryDays, expiryStatus } = useAdminStore();
   const { theme, setTheme } = useThemeStore();
 
   const totalClicks = links.reduce((sum, l) => sum + l.clicks, 0);
@@ -113,7 +115,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
             </div>
 
             <p className="text-xs font-semibold text-slate-600 dark:text-slate-400 truncate mt-0.5">
-              {user ? user.email : 'Tautan sementara berlaku 5 hari'}
+              {user ? user.email : expiryStatus === 'ready' ? `Tautan baru berlaku ${guestLinkExpiryDays} hari` : 'Tautan sementara'}
             </p>
           </div>
         </div>
@@ -183,7 +185,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
               Status Kuota
             </div>
             <div className={`text-xs font-black tracking-tight mt-0.5 ${isGuest ? 'text-amber-300' : 'text-emerald-400'}`}>
-              {isGuest ? 'Maks 1 Tautan (5 Hari)' : 'Tautan Permanen'}
+              {isGuest ? 'Maksimal 1 tautan aktif' : 'Tautan Permanen'}
             </div>
           </div>
         </div>
@@ -336,10 +338,10 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
             </div>
             <div>
               <div className="text-xs font-black text-snip-ink dark:text-white group-hover:text-snip-primary dark:group-hover:text-sky-400 transition-colors">
-                Panduan Fitur & Onboarding
+                Panduan
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                Buka kembali tur pengenalan 3 fitur utama aplikasi
+                Cara pakai dalam tiga langkah
               </div>
             </div>
           </div>
@@ -395,7 +397,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
       </div>
 
       {/* Footer Branding Info */}
-      <div className="text-center text-[10px] font-bold text-slate-500 dark:text-slate-400 py-1">
+      <div className="text-center text-[10px] font-bold text-slate-600 dark:text-slate-400 py-1">
         Osela · <span className="text-snip-ink dark:text-slate-300 font-black">okus.me</span>
       </div>
     </div>

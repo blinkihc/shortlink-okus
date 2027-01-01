@@ -4,12 +4,15 @@ import { Navigation } from './components/common/Navigation';
 import { clearQrMarker, readQrMarker, useLinkStore, watchLinkDeletions } from './stores/useLinkStore';
 import { useThemeStore } from './stores/useThemeStore';
 import { useAuthStore, watchSessionExpiry } from './stores/useAuthStore';
+import './components/shortener/home.css';
+import { guestActiveLink } from './components/shortener/destination';
+import { LinkArt } from './components/shortener/LinkArt';
 import { ShortenerCard } from './components/shortener/ShortenerCard';
 import { ResultCard } from './components/shortener/ResultCard';
 import { QRStudioCanvas } from './components/qr/QRStudioCanvas';
 import { LinksView } from './components/links/LinksView';
 import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { LinkItemCard } from './components/links/LinkItemCard';
+import { RecentLinks } from './components/shortener/RecentLinks';
 import { InstallPromptModal } from './components/common/InstallPromptModal';
 import { AuthModal } from './components/auth/AuthModal';
 import { LogoutConfirmModal } from './components/auth/LogoutConfirmModal';
@@ -90,7 +93,7 @@ export function App() {
 
 function SessionScreen() {
   const { 
-    links, 
+    links, creating,
     activeTab, 
     setActiveTab, 
     setQrActiveUrl, 
@@ -102,7 +105,21 @@ function SessionScreen() {
 
   const { user, openAuthModal, notice } = useAuthStore();
   const [createdId, setCreatedId] = useState<string | null>(null);
-  const visibleResult = links.find(link => link.id === createdId);
+  const [checkedAt, setCheckedAt] = useState(Date.now);
+  const visibleResult = user ? links.find(link => link.id === createdId) : guestActiveLink(links, checkedAt);
+  const guestExpiry = !user && visibleResult?.expiresAt;
+  useEffect(() => {
+    if (!guestExpiry) return;
+    const expires = Date.parse(guestExpiry);
+    let timer: number;
+    function refresh() {
+      const delay = expires - Date.now();
+      if (delay <= 0) { setCheckedAt(Date.now()); void initializeStore(); }
+      else timer = window.setTimeout(refresh, Math.min(delay, 2_000_000_000));
+    }
+    refresh();
+    return () => window.clearTimeout(timer);
+  }, [guestExpiry, initializeStore]);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
 
@@ -120,28 +137,10 @@ function SessionScreen() {
     void initializeStore();
   }, [initializeStore, notice, showToast]);
 
-  const totalClicks = links.reduce((sum, l) => sum + l.clicks, 0);
-  const totalScans = links.reduce((sum, l) => sum + l.scans, 0);
-
   const handleOpenQR = (url: string) => {
     setQrActiveUrl(url);
     setActiveTab('qr');
   };
-
-  const handleCopyLink = (text: string) => {
-    navigator.clipboard?.writeText(text);
-    showToast(`Tersalin ke clipboard: ${text}`);
-  };
-
-  if (showOnboarding) {
-    return (
-      <div className="w-full h-[100dvh] min-h-[100dvh] osela-canvas flex justify-center p-0 m-0 overflow-hidden transition-colors">
-        <main className="w-full max-w-[480px] h-[100dvh] osela-canvas flex flex-col overflow-hidden transition-colors relative">
-          <OnboardingHero onComplete={handleFinishOnboarding} />
-        </main>
-      </div>
-    );
-  }
 
   return (
     <div className="osela-shell">
@@ -168,57 +167,17 @@ function SessionScreen() {
       <main id="screen-viewport" key={activeTab} data-screen={activeTab}>
         <div className="screen-content">
           {activeTab === 'home' && (
-            <div key="home-view" className="flex flex-col gap-3.5">
-              <ShortenerCard onCreated={link => setCreatedId(link.id)} />
-
-              {visibleResult && (
-                <ResultCard 
-                  link={visibleResult}
-                  onClose={() => setCreatedId(null)}
-                  onOpenQR={handleOpenQR}
-                  onCopy={handleCopyLink}
-                />
-              )}
-
-              {user && (
-                <div className="card-neo grid grid-cols-3 text-center p-3">
-                  <div>
-                    <div className="text-xl font-extrabold text-snip-primary dark:text-sky-400">{links.length}</div>
-                    <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">Tautan Aktif</div>
-                  </div>
-                  <div className="border-x-2 border-snip-ink dark:border-slate-600">
-                    <div className="text-xl font-extrabold text-snip-primary dark:text-sky-400">{totalClicks.toLocaleString()}</div>
-                    <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">Total Klik</div>
-                  </div>
-                  <div>
-                    <div className="text-xl font-extrabold text-snip-primary dark:text-sky-400">{totalScans.toLocaleString()}</div>
-                    <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">Scan QR</div>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold text-snip-ink dark:text-white">Tautan Terbaru</h3>
-                  <button 
-                    type="button" 
-                    onClick={() => setActiveTab('links')}
-                    className="text-xs font-bold text-snip-primary dark:text-sky-400 underline underline-offset-2 cursor-pointer"
-                  >
-                    Lihat Semua
-                  </button>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  {links.slice(0, 3).map(link => (
-                    <LinkItemCard 
-                      key={link.id} 
-                      link={link} 
-                      onOpenQR={handleOpenQR} 
-                    />
-                  ))}
-                </div>
-              </div>
+            <div className={user ? "home home-member" : "home home-guest"}>
+              <ShortenerCard guestFull={!user && !!visibleResult} fresh={visibleResult?.id === createdId}
+                onCreated={link => setCreatedId(link.id)} />
+              {!visibleResult && <LinkArt busy={creating} />}
+              {visibleResult && <ResultCard key={visibleResult.id} link={visibleResult}
+                fresh={visibleResult.id === createdId} onOpenQR={handleOpenQR}
+                onClose={() => {
+                  setCreatedId(null);
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>(user ? '#destination' : '.guest-full button')?.focus());
+                }} />}
+              {user && <RecentLinks onOpenQR={handleOpenQR} />}
             </div>
           )}
 
@@ -258,7 +217,7 @@ function SessionScreen() {
 
       </main>
 
-      {toastMessage && (
+      {toastMessage && !(activeTab === 'home' && toastMessage === 'Tautan ringkas berhasil dibuat!') && (
         <aside className="osela-toast fixed bg-snip-ink text-white border-2 border-white rounded-md shadow-neo-deep px-4 py-2.5 text-xs font-bold flex items-center gap-2 z-50">
           {toastSuccess ? (
             <Check className="w-4 h-4 text-snip-success shrink-0" strokeWidth={3} />
@@ -269,6 +228,7 @@ function SessionScreen() {
         </aside>
       )}
 
+      {showOnboarding && <OnboardingHero onComplete={handleFinishOnboarding} />}
       <InstallPromptModal 
         isOpen={isInstallModalOpen} 
         onClose={() => setIsInstallModalOpen(false)} 

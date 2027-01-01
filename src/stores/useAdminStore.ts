@@ -4,6 +4,7 @@ import { getAuthToken, useAuthStore, checkAccess, sessionGuard, onSessionChange 
 
 interface AdminStoreState {
   guestLinkExpiryDays: number;
+  expiryStatus: 'loading' | 'ready' | 'failed';
   categories: CategoryItem[];
   frames: FrameAksiItem[];
   isLoading: boolean;
@@ -41,25 +42,35 @@ function isAdmin() {
 }
 
 export const useAdminStore = create<AdminStoreState>((set, get) => {
+  let settingsRequest = 0;
   async function load(section: 'categories' | 'frames' | 'settings', admin = false) {
     if (admin && !isAdmin()) return;
     const current = sessionGuard();
+    const request = section === 'settings' ? ++settingsRequest : 0;
+    if (request) set({ expiryStatus: 'loading' });
     if (admin) set({ isLoading: true });
     try {
       const res = await fetch('/api/' + (admin ? 'admin/' : '') + section, {
-        credentials: 'include', headers: admin ? getAuthHeader() : {}, cache: 'no-store'
+        credentials: 'include', headers: admin ? getAuthHeader() : {}, cache: 'no-store',
+        ...(request && { signal: AbortSignal.timeout(10000) })
       });
       if (!checkAccess(res, current) || !res.ok) return;
       const body = await res.json();
       if (!current() || !body.success) return;
       if (section === 'settings') {
-        if (body.data?.guestLinkExpiryDays) set({ guestLinkExpiryDays: body.data.guestLinkExpiryDays });
+        const days = body.data?.guestLinkExpiryDays;
+        if (request === settingsRequest && Number.isSafeInteger(days) && days > 0) {
+          set({ guestLinkExpiryDays: days, expiryStatus: 'ready' });
+        }
       } else if (Array.isArray(body.data)) {
         set({ [section]: body.data });
       }
     } catch {
       if (admin && current()) set({ categories: [], frames: [] });
     } finally {
+      if (request && request === settingsRequest && current() && get().expiryStatus === 'loading') {
+        set({ expiryStatus: 'failed' });
+      }
       if (admin && current()) set({ isLoading: false });
     }
   }
@@ -89,7 +100,7 @@ export const useAdminStore = create<AdminStoreState>((set, get) => {
   }
 
   return {
-    guestLinkExpiryDays: 5, categories: [], frames: [], isLoading: false, isSavingSettings: false,
+    expiryStatus: 'loading', guestLinkExpiryDays: 5, categories: [], frames: [], isLoading: false, isSavingSettings: false,
     fetchPublicSettings: () => load('settings'),
     fetchPublicCategories: () => load('categories'),
     fetchPublicFrames: () => load('frames'),

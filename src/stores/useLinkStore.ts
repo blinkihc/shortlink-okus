@@ -15,6 +15,8 @@ interface LinkStoreState {
   toastMessage: string | null;
   toastSuccess: boolean;
 
+  creating: boolean;
+  collectionReady: boolean;
   loadFailed: boolean;
   initializeStore: (options?: { recheckDelete?: string; verify?: boolean }) => Promise<LinkItem[] | undefined>;
   addLink: (linkData: {
@@ -64,6 +66,7 @@ async function changeLink(method: 'POST' | 'PATCH' | 'DELETE', id: string, data?
   try {
     const res = await fetch('/api/links' + suffix, {
       method, credentials: 'include', headers: { ...headers, 'Content-Type': 'application/json' },
+      ...(method === 'POST' && { signal: AbortSignal.timeout(15000) }),
       body: JSON.stringify(data)
     });
     if (!checkAccess(res, sameSession)) throw new Error();
@@ -242,6 +245,8 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
   toastMessage: null,
   toastSuccess: true,
 
+  creating: false,
+  collectionReady: false,
   loadFailed: false,
   initializeStore: async ({ recheckDelete, verify } = {}) => {
     const request = ++collectionRequest;
@@ -272,7 +277,7 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
       const nextUrl = selectedId ? selected?.shortUrl ?? ''
         : qrSelectionLocked || recheckDelete || verify ? qrActiveUrl : links[0]?.shortUrl ?? '';
       set({
-        links, qrActiveUrl: nextUrl, loadFailed: false, qrPending: null, qrRestoreId: null,
+        links, qrActiveUrl: nextUrl, collectionReady: true, loadFailed: false, qrPending: null, qrRestoreId: null,
         qrSelectionLocked: qrSelectionLocked || (!!selectedId && !selected)
       });
       return links;
@@ -282,7 +287,7 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
         set({
           // Setelah hapus, muat kembali pilihan saat tersambung meski Studio kosong.
           qrPending: pending.length || qrMarker(get()) ? pending : null,
-          ...(!verify && { links: [], loadFailed: true })
+          ...(!verify && { links: [], collectionReady: false, loadFailed: true })
         });
       }
       return undefined;
@@ -290,13 +295,21 @@ export const useLinkStore = create<LinkStoreState>((set, get) => ({
   },
 
   addLink: async (data) => {
+    if (get().creating) throw new Error('Sedang memendekkan');
     const current = sessionGuard();
-    const created = await changeLink('POST', '', data);
-    if (!current()) throw new Error("Sesi berubah.");
-    if (deletedIds.has(created.id)) throw new Error('Tautan sudah dihapus.');
-    set({ links: [created, ...get().links.filter(l => l.id !== created.id)] });
-    get().showToast('Tautan ringkas berhasil dibuat!');
-    return created;
+    set({ creating: true });
+    try {
+      const created = await changeLink('POST', '', data);
+      if (!current()) throw new Error('Sesi berubah.');
+      if (deletedIds.has(created.id)) throw new Error('Tautan sudah dihapus.');
+      // GET yang dimulai sebelum POST bisa belum memuat hasil terbaru.
+      collectionRequest++;
+      set({ links: [created, ...get().links.filter(l => l.id !== created.id)] });
+      get().showToast('Tautan ringkas berhasil dibuat!');
+      return created;
+    } finally {
+      if (current()) set({ creating: false });
+    }
   },
 
   togglePin: async (id) => {
