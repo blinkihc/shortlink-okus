@@ -101,3 +101,51 @@ test('F0-05 bukti untuk admin tidak berlaku bagi member atau setelah kedaluwarsa
     expect((await request('auth/login', json, { email, password })).status).toBe(401);
   }
 });
+
+test('F0-04 keluar mencabut satu sesi di server termasuk format lama', async () => {
+  const email = crypto.randomUUID() + '@qa.invalid';
+  const password = crypto.randomUUID();
+  const registration = await request('auth/register', json, { email, password, name: 'A' });
+  const { user, token } = await registration.json();
+  const second = await request('auth/login', json, { email, password });
+  const another = { Authorization: 'Bearer ' + (await second.json()).token };
+  const legacy = await sign({ id: user.id, role: 'user', exp: Math.floor(Date.now()/1000)+300 }, process.env.JWT_SECRET!);
+  for (const value of [token, legacy]) {
+    const cookie = { ...json, Origin: origin, Cookie: 'auth_token=' + value };
+    const bearer = { ...json, Authorization: 'Bearer ' + value };
+    const source = value === token ? cookie : bearer;
+    expect((await request('auth/me', source)).status).toBe(200);
+    const logout = await request('auth/logout', source, {});
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get('set-cookie')?.includes('Max-Age=0')).toBe(true);
+    for (const headers of [cookie, bearer]) {
+      expect((await request('auth/me', headers)).status).toBe(401);
+      expect((await request('links', { ...headers, 'x-guest-token': crypto.randomUUID() })).status).toBe(401);
+      expect((await request('auth/set-password', headers, { password })).status).toBe(401);
+    }
+    expect((await request('auth/logout', source, {})).status).toBe(200);
+    expect((await request('auth/me', another)).status).toBe(200);
+  }
+});
+
+test('F0-04 keluar gagal tidak melaporkan sukses, keluar yang berhasil membatalkan simpan tertunda', async () => {
+  const { headers, id } = await createTestSession('user');
+  db.run("CREATE TEMP TRIGGER fail_logout BEFORE INSERT ON revoked_sessions BEGIN SELECT RAISE(ABORT,'uji'); END");
+  try {
+    const failed = await request('auth/logout', headers, {});
+    expect(failed.status).toBe(503);
+    expect(failed.headers.has('set-cookie')).toBe(false);
+  } finally { db.run('DROP TRIGGER fail_logout'); }
+  const hash = Bun.password.hash;
+  let status = 0;
+  try {
+    Bun.password.hash = async (...args) => {
+      status = (await request('auth/logout', headers, {})).status;
+      return hash(...args);
+    };
+    const result = await request('auth/set-password', headers, { password: crypto.randomUUID() });
+    expect(status).toBe(200);
+    expect(result.status).toBe(401);
+    expect(userRepo.findById(id)?.auth_version).toBe(0);
+  } finally { Bun.password.hash = hash; }
+});

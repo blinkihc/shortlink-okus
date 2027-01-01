@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
@@ -82,7 +83,7 @@ async function issueSession(c: Context, user: UserRecord, verification: 'pending
   return token;
 }
 
-async function readSession(c: Context) {
+async function signedSession(c: Context) {
   try {
     let token = getCookie(c, COOKIE_NAME);
     if (token === undefined) {
@@ -91,13 +92,26 @@ async function readSession(c: Context) {
     }
     if (!token) return null;
     const payload = await verify(token, JWT_SECRET, 'HS256');
-    if (typeof payload.id !== 'string' || typeof payload.exp !== 'number') return null;
-    const user = userRepo.findById(payload.id);
+    if (typeof payload.id !== 'string' || typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp) || payload.exp <= nowSeconds()) return null;
+    // Gunakan bagian yang ditandatangani, termasuk untuk format lama tanpa jti.
+    const fingerprint = createHash('sha256').update(token.slice(0, token.lastIndexOf('.'))).digest('hex');
+    return { payload, id: payload.id, exp: payload.exp, fingerprint };
+  } catch {
+    return null;
+  }
+}
+
+async function readSession(c: Context) {
+  try {
+    const signed = await signedSession(c);
+    if (!signed || userRepo.revoked(signed.fingerprint)) return null;
+    const { payload } = signed;
+    const user = userRepo.findById(signed.id);
     if (!user || (user.role === 'admin' && payload.role !== 'admin')) return null;
     if (payload.auth_version === undefined) {
       if (user.auth_version !== 0 || payload.verification === 'pending') return null;
     } else if (payload.auth_version !== user.auth_version || payload.aud !== origin) return null;
-    return { user, payload, exp: payload.exp };
+    return { user, ...signed };
   } catch {
     return null;
   }
@@ -106,20 +120,20 @@ async function readSession(c: Context) {
 async function accountSession(c: Context) {
   const session = await readSession(c);
   if (!session) return null;
-  const { user, payload, exp } = session;
+  const { user, payload, exp, fingerprint } = session;
   if (typeof payload.jti === 'string' && payload.jti) {
     if (payload.verification === 'pending' && user.role === 'admin' && !user.password_hash &&
         typeof payload.activationId === 'string' && userRepo.activation(user.id)?.activation_id === payload.activationId) {
-      return { user, exp, proof: 'pending' as const, activationId: payload.activationId };
+      return { user, exp, fingerprint, proof: 'pending' as const, activationId: payload.activationId };
     }
     if (payload.verification === 'verified' && user.password_hash) {
-      return { user, exp, proof: 'verified' as const };
+      return { user, exp, fingerprint, proof: 'verified' as const };
     }
   }
   // Format lama hanya berlaku untuk member yang tetap berperan sebagai member.
   if (payload.jti === undefined && payload.verification === undefined &&
       payload.role === 'user' && user.role === 'user' && user.password_hash) {
-    return { user, exp, proof: 'legacy-member' as const };
+    return { user, exp, fingerprint, proof: 'legacy-member' as const };
   }
   return null;
 }
@@ -343,7 +357,13 @@ app.get('/api/auth/me', async (c) => {
 });
 
 // 2e. Keluar Sesi (Logout)
-app.post('/api/auth/logout', (c) => {
+app.post('/api/auth/logout', async (c) => {
+  const signed = await signedSession(c);
+  try {
+    if (signed) userRepo.revokeSession(signed.fingerprint, signed.exp);
+  } catch {
+    return c.json({ success: false, message: 'Gagal keluar. Coba lagi.' }, 503);
+  }
   deleteCookie(c, COOKIE_NAME, { path: '/' });
   return c.json({ success: true, message: 'Berhasil keluar.' });
 });
@@ -364,7 +384,7 @@ app.post('/api/auth/set-password', async (c) => {
 
     const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'argon2id' });
     // Bandingkan sandi saat dibaca dan saat ditulis agar aktivasi hanya bisa menang sekali.
-    if (exp <= nowSeconds() || !userRepo.setPassword(user, passwordHash, activationId)) {
+    if (exp <= nowSeconds() || !userRepo.setPassword(user, passwordHash, session.fingerprint, activationId)) {
       return c.json({ success: false, message: 'Silakan masuk ulang.' }, 401);
     }
 

@@ -92,6 +92,10 @@ export function initDatabase() {
   if (!db.query("SELECT 1 FROM pragma_table_info('users') WHERE name='auth_version'").get()) {
     db.run('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0');
   }
+  db.run(`CREATE TABLE IF NOT EXISTS revoked_sessions (
+    fingerprint TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS revoked_expiry ON revoked_sessions(expires_at)');
   // Tidak ada penerbit publik. Tanpa bukti yang disiapkan operator, aktivasi tertutup.
   db.run(`CREATE TABLE IF NOT EXISTS admin_activations (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -428,11 +432,20 @@ export const userRepo = {
     return db.query('SELECT id, email, name, avatar_url, role, auth_provider, google_id, created_at, updated_at FROM users ORDER BY created_at DESC').all() as any[];
   },
 
+  revokeSession: db.transaction((fingerprint: string, exp: number) => {
+    db.run('DELETE FROM revoked_sessions WHERE expires_at <= unixepoch()');
+    db.run('INSERT INTO revoked_sessions VALUES (?, ?) ON CONFLICT(fingerprint) DO NOTHING', [fingerprint, exp]);
+  }),
+
+  revoked: (fingerprint: string) =>
+    !!db.query('SELECT 1 FROM revoked_sessions WHERE fingerprint = ?').get(fingerprint),
+
   activation: (id: string) => db.query(
     'SELECT activation_id, proof_hash, expires_at FROM admin_activations WHERE user_id = ? AND expires_at > unixepoch()'
   ).get(id) as { activation_id: string; proof_hash: string; expires_at: number } | null,
 
-  setPassword: db.transaction((user: UserRecord, passwordHash: string, activationId?: string): boolean => {
+  setPassword: db.transaction((user: UserRecord, passwordHash: string, fingerprint: string, activationId?: string): boolean => {
+    if (userRepo.revoked(fingerprint)) return false;
     if (!user.password_hash && (!activationId || user.role !== 'admin' ||
         userRepo.activation(user.id)?.activation_id !== activationId)) return false;
     const result = db.run(
